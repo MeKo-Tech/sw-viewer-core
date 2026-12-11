@@ -33,6 +33,10 @@ export type SwViewerPick = SwPick & {
   componentId?: string;
   /** Index of the picked mesh in `result.meshes`. */
   meshIndex?: number;
+  /** Face picks: the feature that made the face (an `SwFeature.id`), when known. */
+  featureId?: number;
+  /** Face picks: the feature a pattern or mirror copied the face from. */
+  seedFeatureId?: number;
   /** Set for point picks. */
   snap?: SwSnapKind;
   /** true for an edge of the section contour. */

@@ -14,6 +14,8 @@ export {
   triangleFaces,
 } from "./scene.ts";
 export type { SwDisplayMode } from "../types.ts";
+export { clipRange } from "./camera.ts";
+export { applyDisplay, type SwDisplayState } from "./displayMode.ts";
 export { createSwViewer, type SwColorMode, type SwViewer, type SwViewerOptions } from "./viewer.ts";
 export {
   clipPlaneOf,

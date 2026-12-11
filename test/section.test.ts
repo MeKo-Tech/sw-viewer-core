@@ -8,6 +8,7 @@ import { parseSwFile } from "../src/parse.ts";
 import { buildSwGroup } from "../src/three/scene.ts";
 import {
   clipPlaneOf,
+  contourDelay,
   contourMesh,
   cylinderSectionNormal,
   sectionFromDescription,
@@ -110,8 +111,21 @@ describe("SwSectionView", () => {
     assert.ok(view.contours!.edgeRanges!.every((r) => r.info.type === "line"));
     assert.ok(view.contourLines);
 
+    // Moving the plane drops the outdated contour until it is computed again.
+    view.set({ kind: "axis", axis: "x", offset: 1 });
+    assert.equal(view.contours, null);
+    assert.equal(view.contourLines, null);
+
+    // Exchanged materials join in on request.
+    const other = new THREE.LineBasicMaterial();
+    const lines = mesh.children.find((c) => c instanceof THREE.LineSegments) as THREE.LineSegments;
+    lines.material = other;
+    view.syncMaterials();
+    assert.deepEqual(other.clippingPlanes, [view.clipPlane]);
+
     view.set(null);
     assert.equal(mesh.material.clippingPlanes, null);
+    assert.equal(other.clippingPlanes, null);
     assert.equal(mesh.children.filter((c) => c.userData.swStencil).length, 0);
     assert.equal(view.contours, null);
     view.dispose();
@@ -129,6 +143,16 @@ describe("SwSectionView", () => {
     const d = describePick({ kind: "edge", mesh: view.contours!, edge: view.contours!.edgeRanges!.indexOf(circles[0]) });
     near(d.items.find((x) => x.kind === "diameter")!.value, 20, 1e-3);
     view.dispose();
+  });
+});
+
+describe("contourDelay", () => {
+  it("waits only where the contour takes long", () => {
+    assert.equal(contourDelay(1000), 0);
+    assert.ok(contourDelay(80_000_000) > 0);
+    // The measured time counts more than the size.
+    assert.equal(contourDelay(80_000_000, 3), 0);
+    assert.ok(contourDelay(1000, 1400) > 0);
   });
 });
 

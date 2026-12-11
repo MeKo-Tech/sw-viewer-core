@@ -149,6 +149,14 @@ export const contourMesh = (contours: readonly SwSectionContour[]): SwMesh => {
   return { positions: new Float32Array(0), indices: new Uint32Array(0), edges: new Float32Array(segs), edgeRanges };
 };
 
+/**
+ * How long (ms) to wait for the section to rest before its contour is computed: nothing
+ * while that is quick, so it follows the slider; else long enough that a drag stays
+ * smooth. Goes by the time the last contour took, or the model size before the first.
+ */
+export const contourDelay = (triangles: number, lastMs?: number): number =>
+  (lastMs === undefined ? triangles > 300_000 : lastMs > 12) ? 150 : 0;
+
 // ---------- three.js ----------
 
 /** Diagonal hatch, generated without a canvas so it also works off-DOM. */
@@ -261,7 +269,10 @@ export class SwSectionView {
     this.apply();
   }
 
-  /** Sets or clears the section. Call `updateContours` afterwards (it is the slow part). */
+  /**
+   * Sets or clears the section and drops the old contour. Call `updateContours`
+   * afterwards (it is the slow part).
+   */
   set(spec: SwSectionSpec | null) {
     this.spec = spec;
     this.apply();
@@ -297,6 +308,15 @@ export class SwSectionView {
       this.clipPlane.normal.set(...c.normal);
       this.clipPlane.constant = c.constant;
     }
+    this.syncMaterials();
+    if (spec && this.model) this.addStencils();
+    else this.removeStencils();
+    this.placeCap();
+    this.clearContours();
+  }
+
+  /** Clips the materials the model uses now; call it after exchanging some. */
+  syncMaterials() {
     const materials = new Set<THREE.Material>(this.extraMaterials);
     this.model?.traverse((o) => {
       if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) {
@@ -305,10 +325,6 @@ export class SwSectionView {
       }
     });
     for (const m of materials) this.applyClipping(m);
-    if (spec && this.model) this.addStencils();
-    else this.removeStencils();
-    this.placeCap();
-    if (!spec) this.clearContours();
   }
 
   private addStencils() {
@@ -351,7 +367,8 @@ export class SwSectionView {
     map.repeat.set(size * 3 / (size / 12.5), size * 3 / (size / 12.5));
   }
 
-  private clearContours() {
+  /** Removes the contour until the next `updateContours`. */
+  clearContours() {
     if (this.lines) {
       this.lines.removeFromParent();
       this.lines.geometry.dispose();
