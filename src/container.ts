@@ -21,8 +21,9 @@ export interface SwEntry {
   name: string;
   compressedSize: number;
   size: number;
-  /** Inflates the entry and checks its CRC. */
-  read(): Promise<Uint8Array>;
+  /** Inflates the entry and checks its CRC. Throws when it holds more than `limit` bytes
+   *  (at most `MAX_ENTRY_SIZE`), without inflating more than that. */
+  read(limit?: number): Promise<Uint8Array>;
 }
 
 export interface SwContainer {
@@ -31,6 +32,22 @@ export interface SwContainer {
   /** Entry by exact name or by its last path segment ("DisplayLists"). */
   find(name: string): SwEntry | undefined;
 }
+
+/** Most bytes read of a stream that is small in real files, by purpose. */
+export const STREAM_LIMITS = {
+  /** A few numbers. */
+  stamp: 64 * 1024,
+  /** XML and other model data; the samples stay below 100 KB. */
+  data: 16 * 1024 * 1024,
+  /** Thumbnails and sheet images, up to an uncompressed bitmap of a 5K window. */
+  image: 64 * 1024 * 1024,
+} as const;
+
+/** Reads a stream that can be done without: undefined when it is absent, empty, unreadable
+ *  or has more than `limit` bytes. */
+export const readOptionalEntry = async (e: SwEntry | undefined, limit: number): Promise<Uint8Array | undefined> =>
+  // The OLE2 reader learns the real size while inflating, so it needs the limit, too.
+  e && e.size > 0 && e.size <= limit ? e.read(limit).catch(() => undefined) : undefined;
 
 const startsWith = (d: Uint8Array, at: number, sig: number[]) =>
   sig.every((b, i) => d[at + i] === b);
@@ -163,11 +180,12 @@ const toEntry = (d: Uint8Array, lh: LocalHeader): SwEntry => ({
   name: decodeName(lh.rawName),
   compressedSize: lh.compressedSize,
   size: lh.size,
-  read: async () => {
+  read: async (limit = MAX_ENTRY_SIZE) => {
     const name = decodeName(lh.rawName);
-    if (lh.size > MAX_ENTRY_SIZE) {
+    const max = Math.min(limit, MAX_ENTRY_SIZE);
+    if (lh.size > max) {
       throw new SwContainerError(
-        `entry "${name}" declares ${lh.size} bytes, more than the ${MAX_ENTRY_SIZE} byte limit`
+        `entry "${name}" declares ${lh.size} bytes, more than the ${max} byte limit`
       );
     }
     if (lh.size === 0) {
@@ -236,7 +254,7 @@ export const openSwContainer = (d: Uint8Array): SwContainer => {
   };
 };
 
-/** File version from the "_MO_VERSION_<n>/..." entry name, e.g. 15000 = SW 2015+. */
+/** File version from the "_MO_VERSION_<n>/..." entry name, e.g. 19000. It is no release year. */
 export const containerVersion = (c: SwContainer): number | undefined => {
   for (const e of c.entries) {
     const m = /_MO_VERSION_(\d+)/.exec(e.name);

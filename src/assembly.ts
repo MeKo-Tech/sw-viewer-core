@@ -4,8 +4,9 @@ import {
   type SwComponentTree,
   type SwTreeLeaf,
 } from "./assemblyTree.ts";
-import type { SwContainer } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer, type SwEntry } from "./container.ts";
 import { buildBodyMesh, scanFaceTables, type FaceTess } from "./displayMesh.ts";
+import { addIssue, addIssuesFrom, type SwIssueSink } from "./issues.ts";
 import { readMfcUnicodeString } from "./mfc.ts";
 import type { SwComponentNode, SwMesh } from "./types.ts";
 
@@ -24,9 +25,18 @@ interface ComponentRecord {
   component?: Component;
 }
 
+/** Limit for the strings of a placement record (names and paths). It keeps a crafted
+ *  stream full of overlapping long strings from being decoded over and over. */
+const MAX_STRING_BYTES = 8192;
+
+const readShortString = (bytes: Uint8Array, offset: number) => {
+  const s = readMfcUnicodeString(bytes.subarray(offset, offset + MAX_STRING_BYTES), 0);
+  return s && { value: s.value, nextOffset: offset + s.nextOffset };
+};
+
 /** Leaf names can include the complete instance chain for a nested assembly. */
 const readInstanceName = (bytes: Uint8Array, offset: number) => {
-  const name = readMfcUnicodeString(bytes, offset);
+  const name = readShortString(bytes, offset);
   if (name?.value.split("/").every((segment) => /^.+-\d+@.+$/.test(segment))) return name;
 };
 
@@ -58,10 +68,10 @@ const parseComponent = (
   if (!matrix.every(Number.isFinite)) return;
 
   // The saved transform is followed by ten bounding-box doubles and two flags.
-  const configuration = readMfcUnicodeString(bytes, transformKindOffset + 83);
+  const configuration = readShortString(bytes, transformKindOffset + 83);
   if (!configuration) return;
-  const model = readMfcUnicodeString(bytes, configuration.nextOffset + 12);
-  const path = model && readMfcUnicodeString(bytes, model.nextOffset);
+  const model = readShortString(bytes, configuration.nextOffset + 12);
+  const path = model && readShortString(bytes, model.nextOffset);
   if (!path || !/\.sldprt$/i.test(path.value)) return;
   return {
     name,
@@ -233,13 +243,18 @@ class FaceScanner {
   }
 }
 
-interface DisplayCaches {
+interface DisplayCaches extends SwIssueSink {
   records: ComponentRecord[];
   /** Meshes stored inline after a placement record in `Contents/DisplayLists`. */
   inline: Map<Component, SwMesh>;
   /** Meshes from separate cache streams by directory instance name; null when ambiguous. */
   separate: Map<string, SwMesh | null>;
-  warnings: string[];
+}
+
+/** What an assembly contributes to the parse result. */
+export interface SwAssemblyContent extends SwIssueSink {
+  meshes: SwMesh[];
+  components?: SwComponentNode[];
 }
 
 /** Reads the meshes of the embedded display caches (DisplayLists and FaceTessellations). */
@@ -248,7 +263,7 @@ const readDisplayCaches = async (
   displayLists: Uint8Array | undefined,
   scanner: FaceScanner
 ): Promise<DisplayCaches> => {
-  const warnings: string[] = [];
+  const issues: SwIssueSink = { warnings: [] };
   const records = displayLists ? readComponentRecords(displayLists) : [];
 
   const inline = new Map<Component, SwMesh>();
@@ -272,7 +287,7 @@ const readDisplayCaches = async (
   if (directory?.size) {
     const bytes = await directory.read().catch(() => undefined);
     const cacheRecords = bytes && readCacheDirectory(bytes);
-    if (!cacheRecords) warnings.push("the assembly face tessellation directory could not be read");
+    if (!cacheRecords) addIssue(issues, "assembly-cache-directory");
     for (const record of cacheRecords ?? []) {
       if (!record.stream) {
         references.push(record);
@@ -286,9 +301,14 @@ const readDisplayCaches = async (
 
   const separate = new Map<string, SwMesh | null>();
   const bySignature = new Map<string, SwMesh | null>();
+  // Not `container.find`, which is linear: a crafted directory can name many streams.
+  const entryByName = new Map<string, SwEntry>();
+  for (const entry of directories.size ? container.entries : []) {
+    if (!entryByName.has(entry.name)) entryByName.set(entry.name, entry);
+  }
   for (const [stream, cacheRecords] of directories) {
     const name = TESSELLATION_PREFIX + stream;
-    const entry = container.find(name);
+    const entry = entryByName.get(name);
     const bytes = entry && await entry.read().catch(() => undefined);
     if (!bytes) continue;
     const { groups, nextBoundary } = indexCacheGroups(bytes, cacheRecords);
@@ -316,7 +336,7 @@ const readDisplayCaches = async (
     const mesh = bySignature.get(record.reference!.join(":"));
     if (mesh) recordMesh(separate, record.instance, mesh);
   }
-  return { records, inline, separate, warnings };
+  return { records, inline, separate, ...issues };
 };
 
 /** Reads saved assembly instances from the embedded display caches (no component tree). */
@@ -324,15 +344,15 @@ export const readAssemblyMeshes = async (
   container: SwContainer,
   displayLists: Uint8Array,
   maxVertices: number
-): Promise<{ meshes: SwMesh[]; warnings: string[] }> => {
+): Promise<SwAssemblyContent> => {
+  const out: SwAssemblyContent = { meshes: [], warnings: [] };
   if (!readComponentRecords(displayLists).length) {
-    return { meshes: [], warnings: ["the assembly has no supported component display records"] };
+    addIssue(out, "assembly-records-missing");
+    return out;
   }
-  const { records, inline, separate, warnings } = await readDisplayCaches(
-    container,
-    displayLists,
-    new FaceScanner(maxVertices)
-  );
+  const caches = await readDisplayCaches(container, displayLists, new FaceScanner(maxVertices));
+  const { records, inline, separate } = caches;
+  addIssuesFrom(out, caches);
 
   const reusable = new Map<string, SwMesh | null>();
   const placed = new Map<Component, SwMesh>();
@@ -344,28 +364,30 @@ export const readAssemblyMeshes = async (
     recordMesh(reusable, component.key, cached);
   }
 
-  const meshes: SwMesh[] = [];
   for (const { component } of records) {
     if (!component) continue;
     const cached = placed.get(component) ?? reusable.get(component.key);
-    if (cached) meshes.push({ ...cached, name: component.name, matrix: component.matrix });
+    if (cached) out.meshes.push({ ...cached, name: component.name, matrix: component.matrix });
   }
-  const missing = records.length - meshes.length;
-  if (missing) {
-    warnings.push("assembly display geometry is unavailable for " + missing + " of " + records.length + " components");
-  }
-  return { meshes, warnings };
+  const missing = records.length - out.meshes.length;
+  if (missing) addIssue(out, "assembly-geometry-missing", { missing, total: records.length });
+  return out;
 };
 
 const textOf = (bytes: Uint8Array, alignment: number) =>
   new TextDecoder("utf-16le").decode(bytes.subarray(alignment, alignment + ((bytes.length - alignment) & ~1)));
+
+/** Limits for the directory text search. Its cost is names × occurrences, which a crafted
+ *  file can blow up; a real assembly with 10,000 instances stays far below both. */
+const MAX_ORDER_CHARS = 1e9;
+const MAX_ORDER_MATCHES = 500_000;
 
 /**
  * Part keys in the order the cache streams store their bodies, from the instance names
  * in `FaceTessellations/Directory` (ported from CAD-Viewer-Projekt). An instance only
  * counts when a stream name follows it, so rows reusing other geometry are skipped.
  * Files saved as a copy keep the old assembly name, so a second pass matches the
- * instance name alone.
+ * instance name alone. Empty when there is no order, or finding it takes too long.
  */
 export const directoryOrder = (directory: Uint8Array, componentKeys: Map<string, string>) => {
   const entries = [...componentKeys].map(([key, partKey]) => {
@@ -381,6 +403,8 @@ export const directoryOrder = (directory: Uint8Array, componentKeys: Map<string,
     else byInstance.set(instance, [k]);
   });
   const lengths = [...new Set(entries.map((e) => e.instance.length))];
+  let chars = 0;
+  let matches = 0;
   for (const alignment of [0, 1]) {
     const text = textOf(directory, alignment);
     const hits: { start: number; end: number; partKey: string }[] = [];
@@ -389,9 +413,11 @@ export const directoryOrder = (directory: Uint8Array, componentKeys: Map<string,
     for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {
       for (const len of lengths) {
         if (len > at) continue;
+        if ((chars += len) > MAX_ORDER_CHARS) return [];
         const list = byInstance.get(text.slice(at - len, at));
         if (!list) continue;
         for (const k of list) {
+          if (++matches > MAX_ORDER_MATCHES) return [];
           const { assembly, partKey } = entries[k];
           loose.push({ entry: k, start: at - len, at });
           const end = at + 1 + assembly.length;
@@ -493,7 +519,7 @@ const placeTreeInstances = async (
   displayLists: Uint8Array | undefined,
   tree: SwComponentTree,
   scanner: FaceScanner
-) => {
+): Promise<SwAssemblyContent> => {
   const caches = await readDisplayCaches(container, displayLists, scanner);
   const byPath = new Map<string, SwMesh | null>();
   for (const [component, mesh] of caches.inline) recordMesh(byPath, instancePathOf(component.name), mesh);
@@ -547,11 +573,11 @@ const placeTreeInstances = async (
     }
   }
 
-  const meshes: SwMesh[] = [];
+  const out: SwAssemblyContent = { meshes: [], components: tree.roots, warnings: [] };
   for (const leaf of rendered) {
     const mesh = meshOf.get(leaf);
     if (!mesh) continue;
-    meshes.push({
+    out.meshes.push({
       ...mesh,
       name: leaf.node.name,
       matrix: leaf.matrix,
@@ -559,15 +585,15 @@ const placeTreeInstances = async (
       ...(leaf.node.hidden ? { visible: false } : {}),
     });
   }
-  const warnings = [...tree.warnings];
-  const missing = rendered.length - meshes.length;
+  addIssuesFrom(out, tree);
+  const missing = rendered.length - out.meshes.length;
   if (missing) {
-    warnings.push(...caches.warnings);
-    warnings.push("assembly display geometry is unavailable for " + missing + " of " + rendered.length + " components");
+    addIssuesFrom(out, caches);
+    addIssue(out, "assembly-geometry-missing", { missing, total: rendered.length });
   } else if (fallbackUsed) {
-    warnings.push("assembly meshes were matched to components by the cache directory order");
+    addIssue(out, "assembly-cache-order");
   }
-  return { meshes, warnings };
+  return out;
 };
 
 /**
@@ -579,27 +605,29 @@ export const readAssembly = async (
   container: SwContainer,
   displayLists: Uint8Array | undefined,
   maxVertices: number
-): Promise<{ meshes: SwMesh[]; components?: SwComponentNode[]; warnings: string[] }> => {
+): Promise<SwAssemblyContent> => {
   const treeEntry = container.find("swXmlContents/COMPINSTANCETREE");
-  const treeBytes = treeEntry?.size ? await treeEntry.read().catch(() => undefined) : undefined;
-  const tree = treeBytes && parseComponentTree(treeBytes);
+  const treeBytes = await readOptionalEntry(treeEntry, STREAM_LIMITS.data);
+  const tree = treeBytes?.length ? parseComponentTree(treeBytes) : undefined;
   if (!tree || !tree.roots.length) {
-    const warnings = treeBytes ? ["the assembly component tree could not be read"] : [];
-    if (!displayLists) return { meshes: [], warnings };
-    const legacy = await readAssemblyMeshes(container, displayLists, maxVertices);
-    return { meshes: legacy.meshes, warnings: [...warnings, ...legacy.warnings] };
+    const out: SwAssemblyContent = { meshes: [], warnings: [] };
+    if (treeBytes?.length) addIssue(out, "assembly-tree-unreadable");
+    if (displayLists) {
+      const legacy = await readAssemblyMeshes(container, displayLists, maxVertices);
+      out.meshes = legacy.meshes;
+      addIssuesFrom(out, legacy);
+    }
+    return out;
   }
   const placed = await placeTreeInstances(container, displayLists, tree, new FaceScanner(maxVertices));
   if (!placed.meshes.length && displayLists && tree.leaves.some((leaf) => !leaf.suppressed)) {
     // The tree did not match the caches at all; fall back to the cache placements.
     const legacy = await readAssemblyMeshes(container, displayLists, maxVertices);
     if (legacy.meshes.length) {
-      return {
-        meshes: legacy.meshes,
-        components: tree.roots,
-        warnings: [...placed.warnings, "assembly meshes are placed without the component tree", ...legacy.warnings],
-      };
+      placed.meshes = legacy.meshes;
+      addIssue(placed, "assembly-tree-unused");
+      addIssuesFrom(placed, legacy);
     }
   }
-  return { meshes: placed.meshes, components: tree.roots, warnings: placed.warnings };
+  return placed;
 };

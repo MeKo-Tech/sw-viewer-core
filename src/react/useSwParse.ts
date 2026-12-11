@@ -3,7 +3,8 @@
 // unmounting aborts the running parse.
 
 import { useEffect, useRef, useState } from "react";
-import { parseSwInWorker } from "../client.ts";
+import { type ParseInWorkerOptions, parseSwInWorker, SwParseTimeoutError } from "../client.ts";
+import { readSwPreview, type SwPreviewImage } from "../preview.ts";
 import type { SwParseResult } from "../types.ts";
 
 export type SwSource = File | Blob | ArrayBuffer | Uint8Array;
@@ -26,28 +27,59 @@ export type SwParseState =
   | { status: "idle" }
   | { status: "parsing" }
   | { status: "done"; result: SwParseResult }
-  | { status: "error"; error: Error };
+  /** `preview`: the embedded thumbnail, when the file has one that can be read. */
+  | { status: "error"; error: Error; preview?: SwPreviewImage };
 
 export interface UseSwParseOptions {
   /** Worker timeout, default from parseSwInWorker (30 s). */
   timeoutMs?: number;
+  /** Limit for the worker to load, default from parseSwInWorker (60 s). */
+  startTimeoutMs?: number;
 }
 
 const IDLE: SwParseState = { status: "idle" };
 
 const toError = (err: unknown): Error => (err instanceof Error ? err : new Error(String(err)));
 
+/** The thumbnail of a file that failed to parse. Reads it on the main thread. */
+const previewOf = async (source: SwSource): Promise<SwPreviewImage | undefined> => {
+  try {
+    return await readSwPreview(new Uint8Array(await toArrayBuffer(source)));
+  } catch {
+    return undefined;
+  }
+};
+
+/** Parses `source` in a worker and, when that fails, looks for the embedded thumbnail. Never rejects. */
+export const parseSource = async (
+  source: SwSource,
+  createWorker: () => Worker,
+  options: ParseInWorkerOptions = {},
+): Promise<Extract<SwParseState, { status: "done" | "error" }>> => {
+  const { signal } = options;
+  try {
+    const buffer = await toArrayBuffer(source);
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return { status: "done", result: await parseSwInWorker(createWorker, buffer, options) };
+  } catch (err) {
+    const error = toError(err);
+    // A file that hangs the worker would hang the page.
+    const preview = signal?.aborted || error instanceof SwParseTimeoutError ? undefined : await previewOf(source);
+    return { status: "error", error, ...(preview ? { preview } : {}) };
+  }
+};
+
 /**
  * Parses `source` in a worker from `createWorker`. Pass null to stay idle.
- * `createWorker` may be an inline function; only a new `source` or `timeoutMs`
- * starts a new parse.
+ * `createWorker` may be an inline function; only a new `source` or other time limits
+ * start a new parse.
  */
 export const useSwParse = (
   source: SwSource | null,
   createWorker: () => Worker,
   options: UseSwParseOptions = {},
 ): SwParseState => {
-  const { timeoutMs } = options;
+  const { timeoutMs, startTimeoutMs } = options;
   const [state, setState] = useState<SwParseState>(IDLE);
   const createWorkerRef = useRef(createWorker);
 
@@ -64,23 +96,11 @@ export const useSwParse = (
     const controller = new AbortController();
     const { signal } = controller;
     setState({ status: "parsing" });
-    toArrayBuffer(source)
-      .then((buffer) => {
-        if (signal.aborted) return null;
-        return parseSwInWorker(() => createWorkerRef.current(), buffer, { timeoutMs, signal });
-      })
-      .then(
-        (result) => {
-          if (signal.aborted || !result) return;
-          setState({ status: "done", result });
-        },
-        (err: unknown) => {
-          if (signal.aborted) return;
-          setState({ status: "error", error: toError(err) });
-        },
-      );
+    void parseSource(source, () => createWorkerRef.current(), { timeoutMs, startTimeoutMs, signal }).then((s) => {
+      if (!signal.aborted) setState(s);
+    });
     return () => controller.abort();
-  }, [source, timeoutMs]);
+  }, [source, timeoutMs, startTimeoutMs]);
 
   return state;
 };

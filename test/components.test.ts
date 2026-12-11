@@ -5,8 +5,10 @@ import { describe, it } from "node:test";
 import {
   componentParents,
   componentSubtree,
+  flattenComponents,
   initialHiddenComponents,
   isComponentHidden,
+  isolateComponents,
   PART_PALETTE,
   partColors,
   rgbCss,
@@ -57,6 +59,95 @@ describe("component helpers", () => {
     assert.equal(isComponentHidden("Sub-1/Pin-1", new Set(["Sub-1"]), parents), true);
     assert.equal(isComponentHidden("Cube-2", new Set(["Sub-1"]), parents), false);
     assert.deepEqual(setComponentHidden(tree, hidden, "Sub-1", true), []);
+  });
+
+  // A > B > (p1, p2), A > C > p3, A > p4 (suppressed), and D on its own.
+  const deep: SwComponentNode[] = [
+    node("A", "A", {
+      kind: "assembly",
+      children: [
+        node("B", "B", { kind: "assembly", children: [node("p1", "p1"), node("p2", "p2")] }),
+        node("C", "C", { kind: "assembly", children: [node("p3", "p3")] }),
+        node("p4", "p4", { suppressed: true }),
+      ],
+    }),
+    node("D", "D"),
+  ];
+  const parents = componentParents(deep);
+  const shown = (hidden: string[]) =>
+    flattenComponents(deep)
+      .map((n) => n.id)
+      .filter((id) => !isComponentHidden(id, new Set(hidden), parents));
+
+  it("shows a component inside a hidden sub-assembly, its siblings stay hidden", () => {
+    const all = setComponentHidden(deep, [], "A", false);
+    assert.deepEqual(shown(all), ["D"]);
+    assert.deepEqual(shown(setComponentHidden(deep, all, "p1", true)), ["A", "B", "p1", "D"]);
+    assert.deepEqual(shown(setComponentHidden(deep, all, "B", true)), ["A", "B", "p1", "p2", "D"]);
+    // The same when only the ancestor itself is listed as hidden.
+    assert.deepEqual(shown(setComponentHidden(deep, ["A"], "p1", true)), ["A", "B", "p1", "D"]);
+    // Step by step back to everything.
+    const back = ["p1", "p2", "C", "p4"].reduce((h, id) => setComponentHidden(deep, h, id, true), all);
+    assert.deepEqual(back, []);
+  });
+
+  it("showing leaves visible ancestors and their other children alone", () => {
+    // Only B is hidden: C, next to it, stays as it is; so does what was hidden elsewhere.
+    assert.deepEqual(shown(setComponentHidden(deep, ["B", "D"], "p2", true)), ["A", "B", "p2", "C", "p3", "p4"]);
+    assert.deepEqual(setComponentHidden(deep, ["p2", "p3"], "p2", true), ["p3"]);
+  });
+
+  it("shows unknown ids without touching the tree", () => {
+    assert.deepEqual(setComponentHidden(deep, ["A", "x"], "x", true), ["A"]);
+    assert.deepEqual(setComponentHidden(deep, ["A"], "y", false), ["A", "y"]);
+    assert.deepEqual(setComponentHidden(undefined, ["x"], "x", true), []);
+  });
+
+  it("isolates components with their sub-trees and ancestors", () => {
+    assert.deepEqual(isolateComponents(deep, ["p1"]).sort(), ["C", "D", "p2", "p3"]);
+    assert.deepEqual(isolateComponents(deep, ["B"]).sort(), ["C", "D", "p3"]);
+    assert.deepEqual(isolateComponents(deep, ["p2", "D"]).sort(), ["C", "p1", "p3"]);
+    assert.deepEqual(isolateComponents(deep, ["A", "D"]), []);
+    // Showing a neighbour again shows only that.
+    assert.deepEqual(shown(setComponentHidden(deep, isolateComponents(deep, ["p1"]), "p3", true)), ["A", "B", "p1", "C", "p3", "p4"]);
+  });
+
+  it("isolating only unknown or suppressed components hides nothing", () => {
+    assert.deepEqual(isolateComponents(deep, ["p4"]), []);
+    assert.deepEqual(isolateComponents(deep, ["x"]), []);
+    assert.deepEqual(isolateComponents(deep, []), []);
+    assert.deepEqual(isolateComponents(undefined, ["x"]), []);
+    assert.deepEqual(isolateComponents(deep, ["x", "p4", "D"]).sort(), ["A", "B", "C", "p1", "p2", "p3"]);
+  });
+
+  it("isolating keeps hidden what SolidWorks saved hidden inside, but not the component itself", () => {
+    // A > h1 (hidden), B > p1, H (hidden) > (p2, p3), which the decoder then marks hidden too.
+    const h = { hidden: true };
+    const nodes = [
+      node("A", "A", {
+        kind: "assembly",
+        children: [
+          node("h1", "h1", h),
+          node("B", "B", { kind: "assembly", children: [node("p1", "p1")] }),
+          node("H", "H", { ...h, kind: "assembly", children: [node("p2", "p2", h), node("p3", "p3", h)] }),
+        ],
+      }),
+      node("G", "G", { kind: "assembly", children: [node("h2", "h2", h), node("p4", "p4", { suppressed: true })] }),
+    ];
+    assert.deepEqual(isolateComponents(nodes, ["A"]).sort(), ["G", "H", "h1", "h2", "p2", "p3"]);
+    assert.deepEqual(isolateComponents(nodes, ["h1"]).sort(), ["B", "G", "H", "h2", "p1", "p2", "p3"]);
+    assert.deepEqual(isolateComponents(nodes, ["H"]).sort(), ["B", "G", "h1", "h2", "p1"]);
+    assert.deepEqual(isolateComponents(nodes, ["p2"]).sort(), ["B", "G", "h1", "h2", "p1", "p3"]);
+    assert.deepEqual(isolateComponents(nodes, ["A", "h1"]).sort(), ["G", "H", "h2", "p2", "p3"]);
+    // Nothing else is in it.
+    assert.deepEqual(isolateComponents(nodes, ["G"]).sort(), ["A", "B", "H", "h1", "p1", "p2", "p3"]);
+  });
+
+  it("isolates parts known only from the meshes", () => {
+    const meshes = [{ componentId: "p1" }, { componentId: "stem" }, {}];
+    assert.deepEqual(isolateComponents(deep, ["D"], meshes).sort(), ["A", "B", "C", "p1", "p2", "p3", "stem"]);
+    assert.deepEqual(isolateComponents(deep, ["stem"], meshes).sort(), ["A", "B", "C", "D", "p1", "p2", "p3"]);
+    assert.deepEqual(isolateComponents(undefined, ["stem"], [{ componentId: "stem" }, { componentId: "y" }]), ["y"]);
   });
 
   it("gives instances of the same part file the same colour", () => {

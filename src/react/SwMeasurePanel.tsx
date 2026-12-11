@@ -4,7 +4,7 @@
 import type { SwPinnedMeasurement } from "../three/measure.ts";
 import { formatMeasureValue, type SwMeasureMode, type SwMeasurement } from "../three/measureModel.ts";
 import type { SwDescription, SwMeasureItem } from "../geometry/measure.ts";
-import type { SwComponentNode } from "../types.ts";
+import type { SwComponentNode, SwFeature } from "../types.ts";
 import { flattenComponents } from "../three/components.ts";
 import { cx } from "./helpers.ts";
 import { type DeepPartial, defaultMeasurePanelLabels, mergeLabels, type SwMeasurePanelLabels } from "./labels.ts";
@@ -21,6 +21,8 @@ export interface SwMeasurePanelProps {
   mode?: SwMeasureMode | null;
   /** Component tree, to show component names. */
   components?: readonly SwComponentNode[];
+  /** Features of the part, to name the one that made a picked face. */
+  features?: readonly SwFeature[];
   /** Value with unit (default `formatMeasureValue` with `locale`). */
   formatValue?: (item: SwMeasureItem) => string;
   locale?: string;
@@ -28,6 +30,8 @@ export interface SwMeasurePanelProps {
   header?: boolean;
   className?: string;
 }
+
+const featureIdOf = (x: object | undefined) => (x && "featureId" in x && typeof x.featureId === "number" ? x.featureId : undefined);
 
 export function SwMeasurePanel({
   measurement: m,
@@ -37,6 +41,7 @@ export function SwMeasurePanel({
   onClear,
   mode = "auto",
   components,
+  features,
   formatValue,
   locale,
   labels: partial,
@@ -64,6 +69,10 @@ export function SwMeasurePanel({
       m.picks.forEach((p, i) => rows.push([L.element(i + 1), shapeLabel(m.descriptions[i])]));
     }
     const comps = [...new Set(m.picks.map((p) => p.componentId).filter((c): c is string => !!c))];
+    const made = [...new Set(m.picks.map((p, i) => featureIdOf(p) ?? featureIdOf(m.descriptions[i])))]
+      .map((id) => features?.find((f) => f.id === id)?.name)
+      .filter((n): n is string => !!n);
+    if (made.length) rows.push([L.feature, made.join(", ")]);
     if (comps.length) rows.push([L.component, comps.map((c) => names.get(c) ?? c).join(", ")]);
   }
 

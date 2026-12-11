@@ -99,29 +99,58 @@ const parseDirectory = (dir: Uint8Array, version4: boolean): DirEntry[] => {
   return out;
 };
 
-/** Header of a __ZLB stream: a constant 16-byte tag, u32 uncompressed size, u32
- *  compressed size; the zlib stream follows, then 8 zero bytes. */
+/** A __ZLB stream starts with this tag, followed by blocks of at most 1 MiB of content:
+ *  u32 uncompressed size, u32 compressed size, zlib stream. Two zero sizes end it. */
 const ZLB_TAG = [0x23, 0x1d, 0xd5, 0x71, 0xda, 0x81, 0x48, 0xa2, 0xa8, 0x58, 0x98, 0xb2, 0x1b, 0x89, 0xef, 0x99];
-const ZLB_HEADER = 24;
+const ZLB_BLOCK_HEADER = 8;
+/** Far more blocks than MAX_ENTRY_SIZE needs; bounds the inflaters a crafted stream starts. */
+const MAX_ZLB_BLOCKS = 4096;
 
-/** Inflates a __ZLB payload. Without the known header, falls back to the variants
- *  CAD-Viewer-Projekt tries: raw DEFLATE or zlib, from offset 0 or after 4 bytes. */
-const inflateZlb = async (raw: Uint8Array, name: string) => {
+/** The compressed blocks of a tagged __ZLB stream. All headers are checked before
+ *  anything is inflated. A stream may also end after a block, without the zero sizes. */
+const zlbBlocks = (raw: Uint8Array, name: string, limit: number) => {
   const v = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-  if (raw.length >= ZLB_HEADER && ZLB_TAG.every((b, i) => raw[i] === b)) {
-    const size = v.getUint32(16, true);
-    const compressed = v.getUint32(20, true);
-    if (size > MAX_ENTRY_SIZE) {
-      fail(`entry "${name}" declares ${size} bytes, more than the ${MAX_ENTRY_SIZE} byte limit`);
+  const blocks: { data: Uint8Array; size: number }[] = [];
+  let total = 0;
+  for (let o = ZLB_TAG.length; o < raw.length; ) {
+    if (o + ZLB_BLOCK_HEADER > raw.length) fail(`entry "${name}" is truncated`);
+    const size = v.getUint32(o, true);
+    const compressed = v.getUint32(o + 4, true);
+    o += ZLB_BLOCK_HEADER;
+    if (!size && !compressed) break;
+    if (!size || !compressed) fail(`entry "${name}" has a block of ${size} bytes compressed to ${compressed}`);
+    total += size;
+    if (total > limit) {
+      fail(`entry "${name}" declares ${total} bytes, more than the ${limit} byte limit`);
     }
-    if (ZLB_HEADER + compressed > raw.length) fail(`entry "${name}" is truncated`);
-    if (size === 0) return new Uint8Array(0);
-    const out = await inflateBounded(raw.subarray(ZLB_HEADER, ZLB_HEADER + compressed), size, name, "deflate")
-      .catch((error: unknown) => {
+    if (o + compressed > raw.length) fail(`entry "${name}" is truncated`);
+    if (blocks.length >= MAX_ZLB_BLOCKS) fail(`entry "${name}" has more than ${MAX_ZLB_BLOCKS} blocks`);
+    blocks.push({ data: raw.subarray(o, o + compressed), size });
+    o += compressed;
+  }
+  return blocks;
+};
+
+/** Inflates a __ZLB payload. Without the known tag, falls back to the variants
+ *  CAD-Viewer-Projekt tries: raw DEFLATE or zlib, from offset 0 or after 4 bytes. */
+const inflateZlb = async (raw: Uint8Array, name: string, limit: number) => {
+  if (raw.length >= ZLB_TAG.length + ZLB_BLOCK_HEADER && ZLB_TAG.every((b, i) => raw[i] === b)) {
+    const parts: Uint8Array[] = [];
+    for (const { data, size } of zlbBlocks(raw, name, limit)) {
+      const part = await inflateBounded(data, size, name, "deflate").catch((error: unknown) => {
         if (error instanceof SwContainerError) throw error;
         return fail(`could not inflate "${name}": ${error instanceof Error ? error.message : String(error)}`);
       });
-    if (out.length !== size) fail(`entry "${name}" inflates to ${out.length} of its declared ${size} bytes`);
+      if (part.length !== size) fail(`entry "${name}" inflates to ${part.length} of its declared ${size} bytes`);
+      parts.push(part);
+    }
+    if (parts.length === 1) return parts[0];
+    const out = new Uint8Array(parts.reduce((n, part) => n + part.length, 0));
+    let at = 0;
+    for (const part of parts) {
+      out.set(part, at);
+      at += part.length;
+    }
     return out;
   }
   const attempts: [Uint8Array, "deflate" | "deflate-raw"][] = [
@@ -132,7 +161,7 @@ const inflateZlb = async (raw: Uint8Array, name: string) => {
   ];
   for (const [data, format] of attempts) {
     try {
-      const out = await inflateBounded(data, MAX_ENTRY_SIZE, name, format);
+      const out = await inflateBounded(data, limit, name, format);
       if (out.length) return out;
     } catch (error) {
       // A size-limit violation is final, not a format mismatch.
@@ -217,9 +246,9 @@ export const openOleContainer = (d: Uint8Array): SwContainer => {
     return mini;
   };
 
-  const readStream = (e: DirEntry, name: string) => {
-    if (e.size > MAX_ENTRY_SIZE) {
-      fail(`entry "${name}" declares ${e.size} bytes, more than the ${MAX_ENTRY_SIZE} byte limit`);
+  const readStream = (e: DirEntry, name: string, limit: number) => {
+    if (e.size > limit) {
+      fail(`entry "${name}" declares ${e.size} bytes, more than the ${limit} byte limit`);
     }
     if (e.size === 0) return new Uint8Array(0);
     if (e.size < miniCutoff) {
@@ -251,22 +280,25 @@ export const openOleContainer = (d: Uint8Array): SwContainer => {
       entries.push({
         name,
         compressedSize: e.size,
-        // The uncompressed size of a __ZLB stream is only known after inflating; report
-        // the stored size so callers that skip empty entries still read it.
+        // The uncompressed size of a __ZLB stream needs its block headers; report the
+        // stored size. A stream without blocks (tag and zero sizes) still reads as empty.
         size: e.size,
-        read: async () => {
-          const raw = readStream(e, full);
-          return zlb && raw.length ? inflateZlb(raw, name) : raw;
+        read: async (limit = MAX_ENTRY_SIZE) => {
+          const max = Math.min(limit, MAX_ENTRY_SIZE);
+          const raw = readStream(e, full, max);
+          return zlb && raw.length ? inflateZlb(raw, name, max) : raw;
         },
       });
     }
   }
   entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return {
-    kind: "ole2",
-    entries,
-    find: (name) =>
-      entries.find((e) => e.name === name) ??
-      entries.find((e) => e.name.split("/").pop() === name),
-  };
+  // First entry per full name, and per name without its storages.
+  const byName = new Map<string, SwEntry>();
+  const byBaseName = new Map<string, SwEntry>();
+  for (const e of entries) {
+    const base = e.name.slice(e.name.lastIndexOf("/") + 1);
+    if (!byName.has(e.name)) byName.set(e.name, e);
+    if (!byBaseName.has(base)) byBaseName.set(base, e);
+  }
+  return { kind: "ole2", entries, find: (name) => byName.get(name) ?? byBaseName.get(name) };
 };

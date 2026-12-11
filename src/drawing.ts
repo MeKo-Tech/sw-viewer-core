@@ -13,18 +13,22 @@
 // docs/format.md.
 
 import { fileStem, parseComponentTree, type SwComponentTree } from "./assemblyTree.ts";
-import type { SwContainer } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import { buildBodyMesh, scanFaceTables, type FaceTess } from "./displayMesh.ts";
+import { addIssue, addIssuesFrom, type SwIssueSink } from "./issues.ts";
 import { readMfcUnicodeString } from "./mfc.ts";
 import type { SwComponentNode, SwMesh, SwSheet } from "./types.ts";
 
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 
-export interface SwDrawingContent {
+/** What a drawing's model cache contributes. */
+export interface SwDrawingModel extends SwIssueSink {
   meshes: SwMesh[];
-  sheets: SwSheet[];
   components?: SwComponentNode[];
-  warnings: string[];
+}
+
+export interface SwDrawingContent extends SwDrawingModel {
+  sheets: SwSheet[];
 }
 
 const readEntry = async (c: SwContainer, name: string) => {
@@ -32,28 +36,32 @@ const readEntry = async (c: SwContainer, name: string) => {
   return e?.size ? e.read() : undefined;
 };
 
+/** Longest string looked for, far above a path. It keeps a crafted stream full of
+ *  overlapping long invalid strings from being decoded over and over. */
+const MAX_STRING_BYTES = 8192;
+
 /** Every MFC Unicode CString in `bytes`, in order. */
 const mfcStrings = (bytes: Uint8Array) => {
   const out: { offset: number; value: string }[] = [];
   for (let o = 0; o + 4 <= bytes.length; o++) {
     if (bytes[o] !== 0xff || bytes[o + 1] !== 0xfe || bytes[o + 2] !== 0xff) continue;
-    const s = readMfcUnicodeString(bytes, o);
+    const s = readMfcUnicodeString(bytes.subarray(o, o + MAX_STRING_BYTES), 0);
     if (!s) continue;
     out.push({ offset: o, value: s.value });
-    o = s.nextOffset - 1;
+    o += s.nextOffset - 1;
   }
   return out;
 };
 
 /** Sheet images in sheet order, named from `SheetPreviews/SheetNames`. */
 export const readSheets = async (c: SwContainer): Promise<SwSheet[]> => {
-  const namesRaw = await readEntry(c, "SheetPreviews/SheetNames").catch(() => undefined);
+  const namesRaw = await readOptionalEntry(c.entries.find((e) => e.name === "SheetPreviews/SheetNames"), STREAM_LIMITS.data);
   const names = namesRaw ? mfcStrings(namesRaw).map((s) => s.value) : [];
   const found: { index: number; image: Uint8Array }[] = [];
   for (const e of c.entries) {
     const m = /^Images\/Sheet_(\d+)$/.exec(e.name);
-    if (!m || !e.size) continue;
-    const image = await e.read().catch(() => undefined);
+    if (!m) continue;
+    const image = await readOptionalEntry(e, STREAM_LIMITS.image);
     if (image && PNG_MAGIC.every((b, i) => image[i] === b)) found.push({ index: Number(m[1]), image });
   }
   found.sort((a, b) => a.index - b.index);
@@ -135,14 +143,13 @@ const findPart = (
 
 /** 3D meshes of a drawing: one mesh per placed part instance (shared geometry), plus
  *  every cached part that no instance uses, at its own origin. */
-export const readDrawingModel = async (c: SwContainer, maxVertices: number) => {
-  const warnings: string[] = [];
+export const readDrawingModel = async (c: SwContainer, maxVertices: number): Promise<SwDrawingModel> => {
+  const meshes: SwMesh[] = [];
+  const issues: SwIssueSink = { warnings: [] };
   const vbLists = await readEntry(c, "Contents/VBLists");
-  if (!vbLists) return { meshes: [] as SwMesh[], warnings };
+  if (!vbLists) return { meshes, ...issues };
   const { blocks, unassigned, ignoredBlocks } = readPartBlocks(vbLists, maxVertices);
-  if (ignoredBlocks) {
-    warnings.push(`${ignoredBlocks} repeated part blocks in the drawing's model cache were ignored`);
-  }
+  if (ignoredBlocks) addIssue(issues, "drawing-model-repeated", { count: ignoredBlocks });
 
   const partMeshes = new Map<string, SwMesh>();
   const byStem = new Map<string, SwMesh | null>();
@@ -159,15 +166,14 @@ export const readDrawingModel = async (c: SwContainer, maxVertices: number) => {
   // its own origin.
   let tree: SwComponentTree | undefined;
   for (const e of c.entries) {
-    if (!/^swXmlContents\/xmlstream/i.test(e.name) || !e.size) continue;
-    const xml = await e.read().catch(() => undefined);
+    if (!/^swXmlContents\/xmlstream/i.test(e.name)) continue;
+    const xml = await readOptionalEntry(e, STREAM_LIMITS.data);
     tree = xml && parseComponentTree(xml);
     if (tree) break;
   }
 
-  if (tree) warnings.push(...tree.warnings);
+  if (tree) addIssuesFrom(issues, tree);
   const placed = tree?.leaves.filter((leaf) => !leaf.suppressed) ?? [];
-  const meshes: SwMesh[] = [];
   const used = new Set<SwMesh>();
   let missing = 0;
   for (const leaf of placed) {
@@ -185,9 +191,7 @@ export const readDrawingModel = async (c: SwContainer, maxVertices: number) => {
       ...(leaf.node.hidden ? { visible: false } : {}),
     });
   }
-  if (missing) {
-    warnings.push(`drawing model geometry is unavailable for ${missing} of ${placed.length} part instances`);
-  }
+  if (missing) addIssue(issues, "drawing-geometry-missing", { missing, total: placed.length });
   for (const [key, mesh] of partMeshes) {
     if (used.has(mesh)) continue;
     meshes.push({ ...mesh, componentId: fileStem(blocks.get(key)!.path) });
@@ -197,20 +201,18 @@ export const readDrawingModel = async (c: SwContainer, maxVertices: number) => {
     if (mesh) meshes.push(mesh);
   }
   const components = tree?.roots.length ? tree.roots : undefined;
-  return { meshes, components, warnings };
+  return { meshes, components, ...issues };
 };
 
 /** Everything a drawing contributes to the parse result. */
 export const readDrawing = async (c: SwContainer, maxVertices: number): Promise<SwDrawingContent> => {
-  const warnings: string[] = [];
   const sheets = await readSheets(c);
-  let model: Awaited<ReturnType<typeof readDrawingModel>> = { meshes: [], warnings: [] };
   try {
-    model = await readDrawingModel(c, maxVertices);
+    return { ...(await readDrawingModel(c, maxVertices)), sheets };
   } catch (error) {
+    const content: SwDrawingContent = { meshes: [], sheets, warnings: [] };
     const message = error instanceof Error ? error.message : String(error);
-    warnings.push(`could not read the drawing's model cache: ${message}`);
+    addIssue(content, "drawing-model-unreadable", { message });
+    return content;
   }
-  warnings.push(...model.warnings);
-  return { meshes: model.meshes, sheets, components: model.components, warnings };
 };

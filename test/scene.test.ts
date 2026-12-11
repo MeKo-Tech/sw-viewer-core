@@ -7,6 +7,7 @@ import {
   buildSwGroup,
   disposeObject,
   fitCamera,
+  fitDistance,
   segmentEdges,
   setEdgesVisible,
   swMeshData,
@@ -102,9 +103,71 @@ test("colored face ranges become vertex colors over a white material", () => {
   const colors = m.geometry.getAttribute("color") as THREE.BufferAttribute;
   assert.ok(colors);
   assert.equal(colors.count, 4);
-  const baseLinear = new THREE.Color(...base);
+  const baseLinear = new THREE.Color().setRGB(...base, THREE.SRGBColorSpace);
   assertRgbClose(rgbAt(colors, 1), [baseLinear.r, baseLinear.g, baseLinear.b]);
   for (const v of [0, 2, 3]) assertRgbClose(rgbAt(colors, v), [0, 1, 0]);
+});
+
+test("file colors are sRGB, also in vertex colors", () => {
+  const rgb: [number, number, number] = [0x80 / 255, 0x40 / 255, 0xc0 / 255];
+  const [plain, ranges] = meshes(buildSwGroup([quad({ color: rgb }), quad({ faceRanges: [{ start: 0, count: 6, color: rgb }] })]));
+  // getHex() converts back to sRGB.
+  assert.equal(plain.material.color.getHex(), 0x8040c0);
+  const at = rgbAt(ranges.geometry.getAttribute("color") as THREE.BufferAttribute, 3);
+  assert.equal(new THREE.Color(...at).getHex(), 0x8040c0);
+});
+
+test("fitDistance shows the whole box and fills the view", () => {
+  const boxes = [new THREE.Vector3(40, 40, 40), new THREE.Vector3(400, 10, 10), new THREE.Vector3(1, 80, 3)].map(
+    (size) => new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(5, -7, 9), size),
+  );
+  for (const aspect of [0.5, 1, 2.4]) {
+    for (const dir of [new THREE.Vector3(1, 1, 1), new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 1e-4)]) {
+      for (const box of boxes) {
+        const camera = new THREE.PerspectiveCamera(45, aspect, 0.01, 1e5);
+        const center = box.getCenter(new THREE.Vector3());
+        const d = dir.clone().normalize();
+        camera.position.copy(center).addScaledVector(d, fitDistance(camera, box, d));
+        camera.lookAt(center);
+        camera.updateMatrixWorld(true);
+        let max = 0;
+        for (let i = 0; i < 8; i++) {
+          const c = new THREE.Vector3(i & 1 ? box.min.x : box.max.x, i & 2 ? box.min.y : box.max.y, i & 4 ? box.min.z : box.max.z);
+          c.project(camera);
+          max = Math.max(max, Math.abs(c.x), Math.abs(c.y));
+        }
+        assert.ok(max < 1 && max > 0.75, `${max} for aspect ${aspect}`);
+      }
+    }
+  }
+});
+
+test("fitDistance accounts for the zoom of the camera", () => {
+  const box = new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(40, 30, 20));
+  for (const zoom of [0.5, 2, 4]) {
+    const camera = new THREE.PerspectiveCamera(45, 1.5, 0.01, 1e5);
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+    const d = new THREE.Vector3(1, 1, 1).normalize();
+    camera.position.copy(d).multiplyScalar(fitDistance(camera, box, d));
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    let max = 0;
+    for (let i = 0; i < 8; i++) {
+      const c = new THREE.Vector3(i & 1 ? 20 : -20, i & 2 ? 15 : -15, i & 4 ? 10 : -10).project(camera);
+      max = Math.max(max, Math.abs(c.x), Math.abs(c.y));
+    }
+    assert.ok(max < 1 && max > 0.75, `${max} at zoom ${zoom}`);
+  }
+});
+
+test("fitCamera accepts a box", () => {
+  const a = new THREE.PerspectiveCamera();
+  const b = new THREE.PerspectiveCamera();
+  const group = buildSwGroup([cube(40)]);
+  fitCamera(a, group);
+  fitCamera(b, new THREE.Box3(new THREE.Vector3(-20, -20, -20), new THREE.Vector3(20, 20, 20)));
+  assert.ok(a.position.distanceTo(b.position) < 1e-6);
 });
 
 test("face ranges without any color produce no color attribute", () => {

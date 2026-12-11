@@ -1,19 +1,13 @@
 // UI texts of the React building blocks. Components have no built-in strings: each takes
-// a `labels` prop that is merged over these English defaults, so apps translate by
-// passing their own objects. Pure data, no React.
+// a `labels` prop that is merged over the English defaults, so apps translate by passing
+// their own objects, e.g. the ready-made sets of `../labels`. Pure data, no React.
 
-import {
-  defaultMeasureItemLabels,
-  defaultShapeLabels,
-  type SwMeasureKind,
-  type SwMeasureUnit,
-  type SwShape,
-} from "../geometry/measure.ts";
-import { DEFAULT_UNIT_LABELS, type SwMeasureMode, type SwSnapKind } from "../three/measureModel.ts";
+import type { SwMeasureKind, SwMeasureUnit, SwShape } from "../geometry/measure.ts";
+import { swLabelsEn } from "../labels/en.ts";
+import type { SwMeasureMode, SwSnapKind } from "../three/measureModel.ts";
 import type { SwAxis } from "../three/section.ts";
 import type { SwStandardView, SwViewCubeLabels } from "../three/viewCube.ts";
-import { defaultViewCubeLabels } from "../three/viewCube.ts";
-import type { SwDocumentKind, SwFaceInfo } from "../types.ts";
+import type { SwDisplayMode, SwDocumentKind, SwFaceInfo, SwIssueCode, SwIssueParams } from "../types.ts";
 
 export interface SwToolbarLabels {
   /** aria-label of the toolbar. */
@@ -41,43 +35,23 @@ export interface SwToolbarLabels {
   viewNames: Record<SwStandardView, string>;
   resetView: string;
   colorByPart: string;
+  /** Caption of the display mode group. */
+  displayMode: string;
+  displayModes: Record<SwDisplayMode, string>;
+  /** Fits the view to the selected component. */
+  fitSelection: string;
+  /** Hides everything but the selected component. */
+  isolate: string;
+  /** Shows every component again. */
+  showAll: string;
+  screenshot: string;
+  fullscreen: string;
+  exitFullscreen: string;
   /** Units after the section slider values. */
   units: { length: string; angle: string };
 }
 
-export const defaultToolbarLabels: SwToolbarLabels = {
-  toolbar: "Viewer tools",
-  edges: "Edges",
-  measure: "Measure",
-  measureModes: { auto: "Auto", point: "Point", edge: "Edge", face: "Face", angle: "Angle" },
-  measureModeHints: {
-    auto: "Points, edges and faces",
-    point: "Only points: corners, edge midpoints, circle centres, free points on faces",
-    edge: "Only edges",
-    face: "Only faces",
-    angle: "Angle: two edges, faces or axes, or three points",
-  },
-  measureOff: "Off",
-  section: "Section",
-  sectionOff: "Off",
-  sectionAxis: { x: "X", y: "Y", z: "Z" },
-  sectionThroughAxis: "Through axis",
-  sectionOnFace: "On face",
-  sectionPickHint: {
-    face: "Click a planar face in the model …",
-    cylinder: "Click a hole, shaft or circular edge in the model …",
-  },
-  cancel: "Cancel",
-  sectionFlip: "Flip side",
-  sectionOffset: "Position",
-  sectionAngle: "Rotation",
-  sectionContour: "Contour",
-  views: "Views",
-  viewNames: { front: "Front", back: "Back", top: "Top", bottom: "Bottom", left: "Left", right: "Right", iso: "Isometric" },
-  resetView: "Fit",
-  colorByPart: "Colour by part",
-  units: { length: "mm", angle: "°" },
-};
+export const defaultToolbarLabels: SwToolbarLabels = swLabelsEn.toolbar;
 
 export interface SwComponentTreeLabels {
   title: string;
@@ -87,22 +61,18 @@ export interface SwComponentTreeLabels {
   /** aria-label of a node's checkbox. */
   toggle: (name: string) => string;
   showAll: string;
+  /** Placeholder and aria-label of the search field. */
+  search: string;
+  noMatches: string;
+  /** aria-label of the button that hides everything but this component. */
+  isolate: (name: string) => string;
   /** aria-label of the button that opens a collapsed sub-assembly. */
   expand: (name: string) => string;
   /** aria-label of the button that collapses an open sub-assembly. */
   collapse: (name: string) => string;
 }
 
-export const defaultComponentTreeLabels: SwComponentTreeLabels = {
-  title: "Components",
-  count: (parts, assemblies) =>
-    `${parts} ${parts === 1 ? "part" : "parts"}${assemblies ? `, ${assemblies} ${assemblies === 1 ? "sub-assembly" : "sub-assemblies"}` : ""}`,
-  suppressed: "suppressed",
-  toggle: (name) => `Show ${name}`,
-  showAll: "Show all",
-  expand: (name) => `Expand ${name}`,
-  collapse: (name) => `Collapse ${name}`,
-};
+export const defaultComponentTreeLabels: SwComponentTreeLabels = swLabelsEn.tree;
 
 export interface SwInfoPanelLabels {
   title: string;
@@ -118,29 +88,29 @@ export interface SwInfoPanelLabels {
   faceTypes: Record<SwFaceInfo["type"], string>;
   version: string;
   properties: string;
+  configuration: string;
+  material: string;
+  /** Values SolidWorks saved, next to the approximate `volume`, `area` and `mass`. */
+  volumeExact: string;
+  areaExact: string;
+  massExact: string;
+  centerOfMass: string;
+  features: string;
+  /** Text per issue found in the file; call it with `issue.params ?? {}`. */
+  issues: Record<SwIssueCode, (params: SwIssueParams) => string>;
   /** Footnote on approximate values. */
   approxNote: string;
+  /** Footnote on a mass calculated from the volume SolidWorks saved. */
+  massNote: string;
+  /** Footnote on the mass properties SolidWorks saved. */
+  exactNote: string;
+  /** Button that shows the rest of a long list. */
+  more: (n: number) => string;
   /** Units: size in `length`, surface area in `area`, volume, mass, density. */
   units: { length: string; area: string; volume: string; mass: string; density: string };
 }
 
-export const defaultInfoPanelLabels: SwInfoPanelLabels = {
-  title: "Model",
-  file: "File",
-  kind: "Type",
-  kinds: { part: "Part", assembly: "Assembly", drawing: "Drawing", unknown: "Unknown" },
-  size: "Size",
-  volume: "Volume ≈",
-  area: "Surface area ≈",
-  density: "Density",
-  mass: "Mass ≈",
-  faces: "Faces",
-  faceTypes: { plane: "planes", cylinder: "cylinders", cone: "cones", sphere: "spheres", other: "freeform" },
-  version: "File version",
-  properties: "Properties",
-  approxNote: "Values with ≈ come from the display mesh.",
-  units: { length: "mm", area: "cm²", volume: "cm³", mass: "g", density: "g/cm³" },
-};
+export const defaultInfoPanelLabels: SwInfoPanelLabels = swLabelsEn.info;
 
 export interface SwMeasurePanelLabels {
   title: string;
@@ -152,6 +122,8 @@ export interface SwMeasurePanelLabels {
   remove: (id: number) => string;
   clear: string;
   component: string;
+  /** Row label of the feature that made the picked face. */
+  feature: string;
   snap: string;
   snapKinds: Record<SwSnapKind, string>;
   element: (index: number) => string;
@@ -163,42 +135,19 @@ export interface SwMeasurePanelLabels {
   units: Record<SwMeasureUnit, string>;
 }
 
-export const defaultMeasurePanelLabels: SwMeasurePanelLabels = {
-  title: "Measurement",
-  hints: {
-    auto: "Click a point, edge or face; a second element gives distance or angle. Corners, edge midpoints and circle centres snap.",
-    point: "Click points: they snap to corners, edge midpoints and circle centres, else to the face.",
-    edge: "Click edges.",
-    face: "Click faces.",
-    angle: "Angle: click two edges, faces or axes, or three points (angle at the middle point).",
-    off: "Choose a measure mode to measure.",
-  },
-  pin: "Keep dimension",
-  pinned: "Kept dimensions",
-  noPins: "No dimensions kept yet.",
-  remove: (id) => `Remove dimension ${id}`,
-  clear: "Clear all",
-  component: "Component",
-  snap: "Snap",
-  snapKinds: { corner: "Corner", midpoint: "Edge midpoint", center: "Circle centre", surface: "Point on face" },
-  element: (i) => `Element ${i}`,
-  items: { ...defaultMeasureItemLabels },
-  shapes: { ...defaultShapeLabels },
-  units: { ...DEFAULT_UNIT_LABELS },
-};
+export const defaultMeasurePanelLabels: SwMeasurePanelLabels = swLabelsEn.measure;
 
 export interface SwSheetsLabels {
   title: string;
   model: string;
   /** Name of a sheet saved without one, by its 1-based number. */
   sheetFallback: (n: number) => string;
+  zoomIn: string;
+  zoomOut: string;
+  zoomReset: string;
 }
 
-export const defaultSheetsLabels: SwSheetsLabels = {
-  title: "Sheets",
-  model: "3D model",
-  sheetFallback: (n) => `Sheet ${n}`,
-};
+export const defaultSheetsLabels: SwSheetsLabels = swLabelsEn.sheets;
 
 /** Display name of the sheet at `index`: its saved name, or `sheetFallback(index + 1)`. */
 export const sheetName = (labels: Pick<SwSheetsLabels, "sheetFallback">, name: string | undefined, index: number) =>
@@ -222,24 +171,14 @@ export interface SwViewerPanelLabels {
   error?: (error: Error) => string;
   /** Shown when the file has neither mesh nor thumbnail. */
   empty: string;
+  /** Shown over the embedded thumbnail when the model itself cannot be shown. */
+  previewOnly: string;
   /** Tooltip and accessible name of the side bar toggle. */
   sidebarShow: string;
   sidebarHide: string;
 }
 
-export const defaultViewerPanelLabels: SwViewerPanelLabels = {
-  toolbar: defaultToolbarLabels,
-  tree: defaultComponentTreeLabels,
-  info: defaultInfoPanelLabels,
-  measure: defaultMeasurePanelLabels,
-  sheets: defaultSheetsLabels,
-  viewCube: defaultViewCubeLabels,
-  loading: "Reading file …",
-  error: (e) => `Could not read the file: ${e.message}`,
-  empty: "The file contains no displayable geometry.",
-  sidebarShow: "Show details",
-  sidebarHide: "Hide details",
-};
+export const defaultViewerPanelLabels: SwViewerPanelLabels = swLabelsEn;
 
 const isPlainObject = (x: unknown): x is Record<string, unknown> =>
   typeof x === "object" && x !== null && !Array.isArray(x) && Object.getPrototypeOf(x) === Object.prototype;

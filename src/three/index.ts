@@ -5,6 +5,7 @@ export {
   disposeObject,
   EDGE_COLOR,
   fitCamera,
+  fitDistance,
   segmentEdges,
   setEdgesVisible,
   type SwEdgeUserData,
@@ -13,6 +14,9 @@ export {
   swMeshData,
   triangleFaces,
 } from "./scene.ts";
+export type { SwDisplayMode } from "../types.ts";
+export { clipRange } from "./camera.ts";
+export { applyDisplay, type SwDisplayState } from "./displayMode.ts";
 export { createSwViewer, type SwColorMode, type SwViewer, type SwViewerOptions } from "./viewer.ts";
 export {
   clipPlaneOf,
@@ -65,6 +69,7 @@ export {
   flattenComponents,
   initialHiddenComponents,
   isComponentHidden,
+  isolateComponents,
   PART_PALETTE,
   partColors,
   rgbCss,

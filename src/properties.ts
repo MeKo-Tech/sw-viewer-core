@@ -4,7 +4,7 @@
 // docProps/core.xml (title, creator, dates). Same sources as parseProps in MeKo's
 // CAD-Viewer-Projekt (src/sw.js), read with our own XML reader (no DOMParser in workers).
 
-import type { SwContainer } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import { findAll, parseXml, textContent } from "./xml.ts";
 
 /** Earlier sources win when two define the same name. */
@@ -13,6 +13,9 @@ export const PROPERTY_SOURCES = [
   "docProps/ISolidWorksInformation.xml",
   "docProps/core.xml",
 ] as const;
+
+/** Elements read of each source; a real file has a few dozen. */
+const MAX_ELEMENTS = 100_000;
 
 /**
  * Sets an own, enumerable property, also for names like `__proto__` (a plain
@@ -25,7 +28,7 @@ const setOwn = (out: Record<string, string>, name: string, value: string) =>
  *  The value is the first typed child; FPVals (the unevaluated expression) is skipped.
  *  Unnamed entries and internal `_PID_*` blobs are left out. */
 export const readPropertyList = (xml: Uint8Array | string, out: Record<string, string> = {}) => {
-  const root = parseXml(xml);
+  const root = parseXml(xml, { maxElements: MAX_ELEMENTS });
   if (!root) return out;
   for (const p of findAll(root, "property")) {
     const name = p.attributes.name?.trim();
@@ -39,7 +42,7 @@ export const readPropertyList = (xml: Uint8Array | string, out: Record<string, s
 
 /** core.xml: every child element of the root, by local name (`title`, `creator`, `created`). */
 export const readCoreProperties = (xml: Uint8Array | string, out: Record<string, string> = {}) => {
-  const root = parseXml(xml);
+  const root = parseXml(xml, { maxElements: MAX_ELEMENTS });
   if (!root) return out;
   for (const el of root.children) {
     const value = textContent(el).trim();
@@ -50,14 +53,15 @@ export const readCoreProperties = (xml: Uint8Array | string, out: Record<string,
 
 /** All document properties, or undefined when the file has none (e.g. OLE2 parts). */
 export const readProperties = async (c: SwContainer): Promise<Record<string, string> | undefined> => {
+  const streams = await Promise.all(
+    PROPERTY_SOURCES.map((source) => readOptionalEntry(c.entries.find((e) => e.name === source), STREAM_LIMITS.data))
+  );
   const out: Record<string, string> = {};
-  for (const source of PROPERTY_SOURCES) {
-    const entry = c.entries.find((e) => e.name === source);
-    if (!entry?.size) continue;
-    const bytes = await entry.read().catch(() => undefined);
-    if (!bytes) continue;
+  PROPERTY_SOURCES.forEach((source, i) => {
+    const bytes = streams[i];
+    if (!bytes) return;
     if (source.endsWith("core.xml")) readCoreProperties(bytes, out);
     else readPropertyList(bytes, out);
-  }
+  });
   return Object.keys(out).length ? out : undefined;
 };

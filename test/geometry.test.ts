@@ -239,7 +239,62 @@ describe("analyzeResult", () => {
     analyzeResult(r, 10);
     assert.equal(r.meshes[0].faces, undefined);
     assert.match(r.warnings[0], /geometry analysis skipped/);
+    const vertices = r.meshes[0].positions.length / 3;
+    assert.deepEqual(r.issues, [{ code: "analysis-skipped", severity: "info", params: { vertices, budget: 10 } }]);
     near(r.stats!.area, 6e4, 1e-6);
+  });
+});
+
+describe("analyzeMesh on damaged coordinates", () => {
+  it("stays fast when they are huge or not numbers", () => {
+    for (const value of [() => NaN, (i: number) => 1e30 * (i + 1)]) {
+      const n = 150_000;
+      const mesh: SwMesh = {
+        positions: Float32Array.from({ length: 3 * n }, (_, i) => value(i)),
+        normals: new Float32Array(3 * n).fill(0.5),
+        indices: Uint32Array.from({ length: n }, (_, i) => i),
+      };
+      const t0 = performance.now();
+      analyzeMesh(mesh);
+      assert.ok(performance.now() - t0 < 5000, "took too long");
+    }
+  });
+});
+
+describe("centroid", () => {
+  /** A box from the origin, outward wound, 8 shared vertices. */
+  const box = (x: number, y: number, z: number, at: [number, number, number] = [0, 0, 0]): SwMesh => {
+    const positions = new Float32Array(24);
+    for (let i = 0; i < 8; i++) positions.set([at[0] + (i & 1 ? x : 0), at[1] + (i & 2 ? y : 0), at[2] + (i & 4 ? z : 0)], 3 * i);
+    return {
+      positions,
+      indices: Uint32Array.of(0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5),
+    };
+  };
+  const near = (a: readonly number[] | undefined, b: readonly number[]) =>
+    b.forEach((x, k) => assert.ok(Math.abs(a![k] - x) < 1e-4, `${a} / ${b}`));
+
+  it("is the centre of volume, wherever the mesh lies and however it is wound", () => {
+    near(massProperties(box(20, 10, 4)).centroid, [10, 5, 2]);
+    near(massProperties(box(20, 10, 4, [300, -200, 70])).centroid, [310, -195, 72]);
+    const inverted = box(20, 10, 4);
+    inverted.indices.reverse();
+    near(massProperties(inverted).centroid, [10, 5, 2]);
+  });
+
+  it("weights instances by volume and follows their matrices", () => {
+    const a = box(2, 2, 2);
+    // Turned by 90° about z, twice as large, moved by 100 along x.
+    const matrix = [0, 2, 0, 0, -2, 0, 0, 0, 0, 0, 2, 0, 100, 0, 0, 1];
+    const b = { ...a, matrix };
+    near(computeStats([b])!.centroid, [98, 2, 2]);
+    near(computeStats([a, b])!.centroid, [(1 + 8 * 98) / 9, (1 + 8 * 2) / 9, (1 + 8 * 2) / 9]);
+  });
+
+  it("is absent without a volume", () => {
+    const flat = { positions: Float32Array.of(0, 0, 0, 1, 0, 0, 0, 1, 0), indices: Uint32Array.of(0, 1, 2) };
+    assert.ok(!("centroid" in massProperties(flat)));
+    assert.ok(!("centroid" in computeStats([flat])!));
   });
 });
 

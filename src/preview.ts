@@ -7,7 +7,7 @@
 // - `Preview`: a Windows DIB, turned into a BMP (the only image in some older files);
 // - `Images/Sheet_<n>`: the first sheet image of a drawing.
 
-import { openSwContainer, type SwContainer } from "./container.ts";
+import { openSwContainer, readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import { previewDibToBmp } from "./drawing.ts";
 
 export interface SwPreviewImage {
@@ -18,10 +18,7 @@ export interface SwPreviewImage {
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const isPng = (b: Uint8Array) => PNG_MAGIC.every((v, i) => b[i] === v);
 
-const read = async (c: SwContainer, name: string) => {
-  const e = c.find(name);
-  return e && e.size > 0 ? e.read().catch(() => undefined) : undefined;
-};
+const read = (c: SwContainer, name: string) => readOptionalEntry(c.find(name), STREAM_LIMITS.image);
 
 /** The embedded preview of an open container. `sheets: false` skips the sheet images,
  *  which the full parse returns separately. */
@@ -40,10 +37,36 @@ export const readContainerPreview = async (
     .filter((x) => x.m && x.e.size > 0)
     .sort((a, b) => Number(a.m![1]) - Number(b.m![1]));
   for (const { e } of sheet) {
-    const image = await e.read().catch(() => undefined);
+    const image = await readOptionalEntry(e, STREAM_LIMITS.image);
     if (image && isPng(image)) return { bytes: image, type: "image/png" };
   }
   return;
+};
+
+/** Width and height of a PNG or BMP, from its header. */
+export const imageSize = (b: Uint8Array): { width: number; height: number } | undefined => {
+  if (b.length < 26) return;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (isPng(b)) return { width: v.getUint32(16), height: v.getUint32(20) };
+  if (b[0] === 0x42 && b[1] === 0x4d) return { width: v.getInt32(18, true), height: Math.abs(v.getInt32(22, true)) };
+  return;
+};
+
+/**
+ * The `Preview` bitmap of a drawing, when it is larger than `than` (its PNG thumbnail or
+ * sheet image) in both directions. It shows the active sheet in the size of the
+ * SolidWorks window, so its small print is readable where the 640×480 thumbnail's is not.
+ */
+export const readLargePreview = async (
+  c: SwContainer,
+  than: Uint8Array
+): Promise<SwPreviewImage | undefined> => {
+  const dib = await read(c, "Preview");
+  const bytes = dib && previewDibToBmp(dib);
+  const large = bytes && imageSize(bytes);
+  const small = imageSize(than);
+  if (!large || !small || large.width <= small.width || large.height <= small.height) return;
+  return { bytes, type: "image/bmp" };
 };
 
 /** The thumbnail embedded in a SolidWorks file (.sldprt, .sldasm, .slddrw; modern

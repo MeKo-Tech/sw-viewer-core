@@ -8,8 +8,8 @@ SolidWorks caches display triangles in the file. The library returns meshes in
 the same shape the STEP viewers in moin-bridge and moin-deck render. For parts,
 face ranges can carry a solid-color override. For assemblies, each rendered
 instance has its saved placement and shares geometry where the cache permits it.
-If an assembly lacks usable geometry, the result includes a warning and the
-embedded thumbnail when present. [Format and fixture coverage](docs/format.md)
+If an assembly lacks usable geometry, the result says so in `issues` and includes
+the embedded thumbnail when present. [Format and fixture coverage](docs/format.md)
 
 ## Usage
 
@@ -20,8 +20,18 @@ const r = await parseSwFile(new Uint8Array(buffer));
 // r.meshes[0]: { positions (mm), normals, indices, color?, faceRanges }
 // Each face range can have color. Assembly instances have name and matrix.
 // r.preview:   thumbnail bytes, PNG or BMP (r.previewType); fallback when r.meshes is empty
-// r.warnings
+// r.features, r.configurations, r.material, r.massProps: where the file has them
+// r.issues:    what is wrong or worth knowing
 ```
+
+`issues` is a list of `{ code, severity: "info" | "warning", params? }`. For the text in
+the user's language, call `labels.info.issues[code](params ?? {})` (see "Labels");
+`SwInfoPanel` does that. `r.warnings` has the same list as English text.
+
+- `features` and `material` come from part files only. A face range's `featureId` is the
+  `id` of the feature that made the face.
+- `massProps` are the values SolidWorks saved. They are there only when they fit the mesh.
+- The issue `stale-mesh` means that the model changed after its display mesh was saved.
 
 For a list or card thumbnail, `readSwPreview` reads only the embedded image
 (`PreviewPNG`, else the `Preview` bitmap as BMP, else a drawing's first sheet).
@@ -44,11 +54,16 @@ import SwParseWorker from "@meko-tech/sw-viewer-core/worker?worker";
 const r = await parseSwInWorker(() => new SwParseWorker(), buffer, { timeoutMs: 30_000, signal });
 ```
 
+`timeoutMs` (30 s) counts from the moment the worker starts parsing. `startTimeoutMs`
+(60 s) limits loading the worker. They fail with `SwParseTimeoutError` and
+`SwWorkerStartError`. After a parse timeout, don't touch the file on the main thread.
+The React components have both limits as props.
+
 ## React component
 
-`<SwViewer>` parses in the worker, renders with three.js and falls back to the
-embedded thumbnail. It needs `react` (18+) and `three` (0.160+), which the app
-provides. The root entry stays free of both.
+`<SwViewer>` parses in the worker, renders with three.js and shows the embedded
+thumbnail of a file without a model. It needs `react` (18+) and `three` (0.160+), which
+the app provides. The root entry stays free of both.
 
 ```tsx
 import { SwViewer } from "@meko-tech/sw-viewer-core/react";
@@ -57,7 +72,7 @@ import SwParseWorker from "@meko-tech/sw-viewer-core/worker?worker";
 <SwViewer
   source={file} // File | Blob | ArrayBuffer | Uint8Array (copied, never detached)
   createWorker={() => new SwParseWorker()}
-  onResult={(r) => setWarnings(r.warnings)}
+  onResult={(r) => setIssues(r.issues ?? [])}
   onError={setError}
   style={{ height: 400 }}
 >
@@ -72,9 +87,10 @@ More props:
 - `preview={false}`: render your own thumbnail card instead of the built-in one.
 - Any div attribute, such as `role`, `aria-label` or `data-testid`, goes to the container.
 
-If the viewer cannot get a WebGL context, `onError` receives the error and the
-tree keeps rendering. On unmount, the component releases its WebGL context right
-away.
+If the viewer cannot get a WebGL context, `onFailed` and `onError` receive the error and
+the tree keeps rendering. `onError` also receives parse errors. In both cases the
+embedded thumbnail is shown instead of the model, if the file has one that can be read. On
+unmount, the component releases its WebGL context right away.
 
 Pass `result` instead of `source` when you have already parsed the file. Use
 `useSwParse(source, createWorker)` for the parse state without the viewer.
@@ -82,18 +98,20 @@ Pass `result` instead of `source` when you have already parsed the file. Use
 ### Viewer panel
 
 Most apps use `<SwViewerPanel>`. It parses the file and wires the viewer to a
-toolbar (views, edges, colour by part, measure modes, section menu), an
-orientation cube, and a side bar with drawing sheets, the component tree, the
-measurement and model info (size, volume, area, density → mass, properties):
+toolbar (views, display mode, edges, colour by part, measure modes, section menu,
+isolate, screenshot, full screen), an orientation cube, and a side bar with drawing
+sheets, the component tree, the measurement and model info (issues, size, volume,
+area, mass, material, configurations, features, properties):
 
 ```tsx
 import { SwViewerPanel } from "@meko-tech/sw-viewer-core/react";
+import { swViewerLabels } from "@meko-tech/sw-viewer-core/labels";
 import "@meko-tech/sw-viewer-core/sw-viewer.css"; // optional default styles
 
 <SwViewerPanel
   source={file}            // or result={parsed}
   createWorker={() => new SwParseWorker()}
-  labels={germanLabels}    // see "Labels"
+  labels={swViewerLabels("de-DE")} // see "Labels"
   locale="de-DE"           // numbers in the panels, the density field and dimension labels
   loadingOverlay={<Spinner />} // until the model is on screen
   style={{ height: 600 }}
@@ -108,16 +126,57 @@ More props:
   `sidebarToggle` for the toolbar button (default: drawer only).
 - `toolbarExtra`: own controls at the end of the toolbar.
 - `loadingOverlay`: shown while there is no result and until the first frame of
-  a model (not for sheet-only drawings, not after a parse error). `children` render
+  a model (not for sheet-only drawings, not after a failure). `children` render
   inside the model area at all times (it is a positioned box).
+- `fallback`: shown over the model area when there is nothing to show, not even a
+  thumbnail, e.g. a download button. The panel shows the thumbnail when the file has no
+  model, WebGL fails or parsing does (but not after a parse timeout).
+- `displayModeButtons={false}`, `screenshotButton={false}`, `fullscreenButton={false}`:
+  leave these buttons out of the toolbar. Without the display mode buttons, X and W do
+  nothing either.
+- `onScreenshot(image, fileName)`: takes the PNG of the screenshot button, which is
+  downloaded otherwise.
+- `shortcuts={false}`: no keyboard shortcuts. Escape still works.
+- `onAction(action)`: what users do, for usage analytics: `{ type, value?, via }`, e.g.
+  `{ type: "display-mode", value: "xray", via: "toolbar" }`. `value` is never a name, an
+  id or typed text.
 - `showComponentPaths`: file paths as tooltips in the tree. Off by default, since
   SolidWorks saves the author's local path (`C:\Users\…`).
-- `defaultDensity`/`onDensityChange` (g/cm³), `formatDimension`/`formatValue`,
-  `background`, `viewerOptions`, `onResult`, `onError`, `onReady`, `onFirstFrame`,
-  `onMeasure`.
+- `defaultDensity`/`onDensityChange` (g/cm³; the default is for files without a material),
+  `formatDimension`/`formatValue`, `background`, `viewerOptions`, `onResult`, `onError`, `onReady`, `onFirstFrame`,
+  `onMeasure`, `timeoutMs`, `startTimeoutMs`.
 
-While a drawing sheet is shown, the 3D tools (edges, colour by part, measure,
-section, views) leave the toolbar.
+A drawing opens on its first sheet. If it also has a 3D model, the toolbar switches
+between the two. While a sheet is shown, the 3D tools (edges, colour by part, measure,
+section, views) leave the toolbar. The sheet zooms with wheel, pinch, double tap and
+buttons.
+
+A click on a component's name in the tree selects it; so does a click on it in the
+model while measuring is off. Isolating a component leaves what SolidWorks saved hidden
+inside it hidden; "show all" shows everything.
+
+### Keyboard
+
+Shortcuts work while the focus is inside the panel, but not in an input:
+
+| Key | Action |
+| --- | --- |
+| F | fit |
+| E | edges |
+| X, W | X-ray, wireframe |
+| I, A | isolate the selection, show all |
+| 1–7 | front, back, left, right, top, bottom, isometric |
+| / | search the tree |
+
+Escape cancels the first thing open in the viewer (full screen, section menu, section
+pick, drawer, measurement, selection), and nobody else gets the key. With nothing open,
+it goes to the host, so a surrounding dialog closes. This works while the focus is in the
+panel, and after a press in the panel also while the focus is on the page's body or on a
+dialog around the panel. The panel listens on `window` in the capture phase to come first.
+In a search field with text, Escape empties it and the event is `defaultPrevented`; a
+dialog of your own should ignore such events.
+
+Arrow keys pressed in an input don't leave it, so a dialog that pages on them stays put.
 
 ### Tablets and touch
 
@@ -138,24 +197,24 @@ buttons and slider rows. The drawer closes with Escape or the toggle.
 
 ### Own layout: `useSwViewerState`
 
-`useSwViewerState(result, options)` is the panel's wiring as a hook: edges, colour
-and measure mode, section and section pick, hidden components (starting from the
-ones SolidWorks saved hidden), measurement, pins, selected sheet and a `ready` flag
-(first frame drawn). Per-model state starts over with every new `result`. It
-returns props for each building block; a group's toolbar handler is unset while it
-does not apply (no model, or a sheet is shown), and section props are null when
-the file has nothing for them:
+`useSwViewerState(result, options)` is the panel's wiring as a hook: edges, colour,
+display and measure mode, section and section pick, hidden components (starting from
+the ones SolidWorks saved hidden), the selected component, measurement, pins, selected
+sheet and the flags `ready` (first frame drawn) and `failed`. Per-model state starts
+over with every new `result`. It returns props for each building block; a group's
+toolbar handler is unset while it does not apply (no model, or a sheet is shown), and
+section props are null when the file has nothing for them:
 
 ```tsx
-const s = useSwViewerState(result, { defaultMeasureMode: null, locale, onFirstFrame });
+const s = useSwViewerState(result, { defaultMeasureMode: null, locale, onFirstFrame, onError });
 
 <SwToolbar {...s.toolbarProps} labels={labels.toolbar} views={[]}>
   <MyPanelToggle />
 </SwToolbar>
 <div className="relative flex-1">
-  <SwViewer {...s.viewerProps} viewCube={s.hasModel} viewCubeLabels={labels.viewCube} onError={onError} className="size-full" />
+  <SwViewer viewCube={s.hasModel} viewCubeLabels={labels.viewCube} className="size-full" {...s.viewerProps} />
   {s.sheetViewProps && <SwSheetView {...s.sheetViewProps} labels={labels.sheets} />}
-  {!s.ready && <Spinner />}
+  {!s.ready && !s.failed && <Spinner />}
 </div>
 <aside>
   {s.sheetsProps && <SwSheets {...s.sheetsProps} labels={labels.sheets} />}
@@ -165,8 +224,13 @@ const s = useSwViewerState(result, { defaultMeasureMode: null, locale, onFirstFr
 </aside>
 ```
 
-The state is also there as plain fields (`edges`, `setEdges`, `section`,
-`pickSection`, `hidden`, `setHidden`, `sheet`, `setSheet`, `pins`, `viewerRef`, …).
+Pass `onError`, `onReady`, `onFirstFrame` and `onMeasure` to the hook, as above. On
+`<SwViewer>` they would replace the hook's own handlers.
+
+The state is also there as plain fields (`edges`, `setEdges`, `displayMode`,
+`setDisplayMode`, `section`, `pickSection`, `hidden`, `setHidden`, `isolate(id)`,
+`showAll()`, `selectedComponent`, `setSelectedComponent`, `sheet`, `setSheet`, `pins`,
+`screenshot()`, `viewerRef`, …).
 Mount the layout with a `key` per file when other app state should start over too.
 
 ### Building blocks
@@ -176,13 +240,13 @@ controlled components:
 
 | Component | Purpose |
 | --- | --- |
-| `SwViewer` | `edges`, `colorMode` (`"file"`/`"part"`), `section` (`SwSectionSpec`), `measureMode`, `hiddenComponents`, `viewCube`, `viewCubeLabels`, `viewCubeColors`, `formatDimension`, `onMeasure`, `onSelect`, `onPinsChange` |
-| `SwToolbar` | Each group renders when its handler is set: `onEdgesChange`, `onColorModeChange`, `onMeasureModeChange`, `onSectionChange` (+ `box`, `onPickSection`, `sectionPicking`), `onView` (+ `views`), `onResetView`; `children` for extra buttons |
-| `SwComponentTree` | `components`, `hidden`, `onHiddenChange`: checkbox per node (sub-trees toggle together), colour swatch per part file, suppressed nodes disabled; sub-assemblies collapse, and start collapsed above `collapseAbove` nodes (default 200); `showPaths` for path tooltips |
-| `SwInfoPanel` | `result`, `fileName`, `density`/`defaultDensity`/`onDensityChange`, `locale` (also for the density field) |
+| `SwViewer` | `edges`, `colorMode` (`"file"`/`"part"`), `displayMode` (`"shaded"`/`"xray"`/`"wireframe"`), `section` (`SwSectionSpec`), `measureMode`, `hiddenComponents`, `selectedComponent`, `onComponentPick`, `viewCube`, `viewCubeLabels`, `viewCubeColors`, `formatDimension`, `onMeasure`, `onSelect`, `onPinsChange` |
+| `SwToolbar` | Each control renders when its handler is set: `onEdgesChange`, `onColorModeChange`, `onDisplayModeChange`, `onMeasureModeChange`, `onSectionChange` (+ `box`, `onPickSection`, `sectionPicking`), `onView` (+ `views`), `onResetView`, `onFitSelection` and `onIsolate` (+ `hasSelection`), `onShowAll` (+ `hasHidden`), `onScreenshot`, `onFullscreenChange`; `sectionOpen`/`onSectionOpenChange` control the section menu; `children` for extra buttons |
+| `SwComponentTree` | `components`, `hidden`, `onHiddenChange`: checkbox per node (sub-trees toggle together), colour swatch per part file, suppressed nodes disabled; sub-assemblies collapse, and start collapsed above `collapseAbove` nodes (default 200); `showPaths` for path tooltips; optional `selected`/`onSelect` (a press on the name then selects), `onIsolate`, `search`/`onSearchChange` |
+| `SwInfoPanel` | `result`, `fileName`, `density`/`defaultDensity`/`onDensityChange`, `locale` (also for the density field). Shows the mass properties SolidWorks saved, else values from the mesh; leaves out technical `SW-*` properties |
 | `SwSheets` | `sheets`, `selected` (index, null = 3D model), `onSelect`; `useSheetUrls(sheets)` gives object URLs for a large view |
-| `SwSheetView` | `sheets`, `urls`, `index`: the sheet image filling its positioned parent |
-| `SwMeasurePanel` | `measurement`, `pins`, `onPin`, `onRemovePin`, `onClear`, `mode`, `components` |
+| `SwSheetView` | `sheets`, `urls`, `index`, `onError` (the image cannot be shown): the sheet image filling its positioned parent, with zoom and pan; `SwZoomImage` does the same for any image |
+| `SwMeasurePanel` | `measurement`, `pins`, `onPin`, `onRemovePin`, `onClear`, `mode`, `components`, `features` (to name the feature of a picked face) |
 
 `SwViewer` positions its container only when it computes to `position: static`
 (it makes it `relative`); an app's own `absolute`/`fixed`, inline or from a class,
@@ -190,44 +254,35 @@ stays. Its `onSelect` reports measure picks (`SwViewerPick[]`); the DOM `select`
 event of the wrapper `<div>` is not forwarded.
 
 Helpers: `initialHiddenComponents(result)` (components SolidWorks saved hidden),
-`setComponentHidden`, `partColors`, `formatDimension`, `formatMeasureValue`,
+`setComponentHidden`, `isolateComponents`, `partColors`, `formatDimension`, `formatMeasureValue`,
 `sheetName`. A section through a hole or on a face needs a click in the model:
 call `viewer.pickSectionTarget("cylinder" | "face")` (or `pickSection` of the hook)
 and pass the returned spec as `section`.
 
 ### Labels
 
-The components have no built-in strings. Each takes `labels`, merged over the
-exported English defaults (`defaultToolbarLabels`, `defaultComponentTreeLabels`,
-`defaultInfoPanelLabels`, `defaultMeasurePanelLabels`, `defaultSheetsLabels`,
-`defaultViewCubeLabels`, `defaultViewerPanelLabels`). Nested records merge key by
-key, so partial objects work:
+The components have no built-in strings. `@meko-tech/sw-viewer-core/labels` has
+complete texts in German, English and Spanish. It imports neither React nor three.js:
 
-```ts
-const germanLabels: DeepPartial<SwViewerPanelLabels> = {
-  toolbar: { edges: "Kanten", measureModes: { face: "Fläche" } },
-  measure: { items: { diameter: "Durchmesser", "hole-diameter": "Bohrungsdurchmesser" } },
-  viewCube: { front: "VORNE", top: "OBEN" },
-};
+```tsx
+import { swViewerLabels } from "@meko-tech/sw-viewer-core/labels";
+
+const labels = swViewerLabels("de-DE"); // BCP 47; any language but de and es: English
+<SwViewerPanel labels={labels} locale="de-DE" … />
+<SwToolbar labels={labels.toolbar} … /> // one part per building block
 ```
 
-To make sure nothing English slips through, build the complete types instead:
-`SwViewerPanelLabels` (all blocks), or `SwToolbarLabels`, `SwComponentTreeLabels`,
-`SwInfoPanelLabels`, `SwMeasurePanelLabels`, `SwSheetsLabels`, `SwViewCubeLabels`.
-Every text a newer version adds is then a compile error:
+`labels` props are merged over English key by key, so to change single texts, merge
+them first:
 
 ```ts
-const measure: SwMeasurePanelLabels = {
-  title: t("measure.title"),
-  // …
-  items: Object.fromEntries(SW_MEASURE_KINDS.map((k) => [k, t(`measure.items.${k}`)])) as Record<SwMeasureKind, string>,
-  shapes: { point: t("…"), plane: t("…"), cylinder: t("…"), hole: t("…"), cone: t("…"), sphere: t("…"), freeform: t("…"), line: t("…"), circle: t("…"), arc: t("…"), curve: t("…") },
-  units: { mm: "mm", "mm²": "mm²", deg: "°" },
-};
+import { mergeLabels } from "@meko-tech/sw-viewer-core/react";
+
+const labels = mergeLabels(swViewerLabels(locale), { toolbar: { edges: "Körperkanten" } });
 ```
 
-(The `Object.fromEntries` shortcut trades the per-kind compile check for brevity;
-write the record out to keep it.)
+For another language, build a complete `SwViewerPanelLabels` (or a part of it, e.g.
+`SwToolbarLabels`). Every text a newer version adds is then a compile error.
 
 - Measured values (`SwMeasureItem`) carry a `kind` (`SwMeasureKind`, all listed in
   `SW_MEASURE_KINDS`), one per meaning: `diameter` vs `hole-diameter`, `distance`
@@ -253,12 +308,15 @@ the orientation cube:
 | Variable | Use |
 | --- | --- |
 | `--sw-fg`, `--sw-muted`, `--sw-bg`, `--sw-bg-subtle`, `--sw-border` | text, secondary text, backgrounds, borders |
-| `--sw-accent`, `--sw-accent-bg` | pressed buttons, focus, sliders, selected sheet |
+| `--sw-accent`, `--sw-accent-bg`, `--sw-accent-fg` | pressed buttons (fg: their text, default `--sw-accent`), focus, sliders, selected sheet |
 | `--sw-border-hover`, `--sw-hover-bg`, `--sw-hover-fg` | button hover (bg defaults to `--sw-bg-subtle`) |
 | `--sw-checkbox-accent`, `--sw-checkbox-size` | tree checkboxes (accent defaults to `--sw-accent`) |
 | `--sw-control-size` | minimum height of controls and rows (e.g. `44px` for touch) |
-| `--sw-radius`, `--sw-font` | corners, font shorthand (`inherit` takes the app's) |
+| `--sw-radius`, `--sw-font` | corners, font shorthand (`initial` takes the app's; `inherit` would only inherit the variable) |
+| `--sw-selected-bg`, `--sw-selected-fg` | selected component in the tree (default `--sw-accent-bg`, `--sw-fg`) |
+| `--sw-warn`, `--sw-warn-bg`, `--sw-warn-fg` | issues of the file (bg defaults to a tint of `--sw-warn`, fg to `--sw-fg`) |
 | `--sw-danger`, `--sw-overlay-bg`, `--sw-paper`, `--sw-sidebar-width` | errors, status/loading backdrop, sheet background, side bar width |
+| `--sw-shadow` | colour of the shadows |
 | `--sw-dim`, `--sw-dim-bg`, `--sw-pick`, `--sw-snap` | dimension labels, pick and snap markers in the 3D view |
 | `--sw-cube-face`, `-edge`, `-corner`, `-hover`, `-text`, `-outline` | orientation cube, read when the cube is built (any CSS colour, e.g. `oklch(…)`) |
 
@@ -267,7 +325,7 @@ the orientation cube:
   --sw-accent: var(--primary);
   --sw-accent-bg: color-mix(in oklch, var(--primary) 15%, transparent);
   --sw-border: var(--border);
-  --sw-font: inherit;
+  --sw-font: initial; /* the app's font */
 }
 ```
 
@@ -289,11 +347,20 @@ viewer.setSection({ kind: "axis", axis: "x" }); // or { kind: "cylinder", center
 viewer.setComponentVisible("Sub-1", false);  // hides the sub-tree
 viewer.setColorMode("part");
 viewer.setEdgesVisible(false);
+viewer.setDisplayMode("xray");               // "shaded" | "xray" | "wireframe"
+viewer.setSelectedComponent("Sub-1");        // highlights the sub-tree; null for none
+viewer.fitSelection();                       // the selection, else the visible model
+const png = await viewer.screenshot();       // Blob: the view with its dimension labels
 viewer.setView("top");                       // front, back, top, bottom, left, right, iso
 viewer.pinMeasurement();
 viewer.clearMeasurements();
 viewer.setViewCube(true, labels, colors);    // rebuild the cube, e.g. after a theme change
 ```
+
+The viewer draws on demand. Code that changes `viewer.scene`, `camera`, `controls` or
+`renderer` itself must call `viewer.requestRender()` afterwards. The option
+`onComponentPick(id | null)` reports clicks on components while measuring is off; it
+selects nothing.
 
 The renderer is created with `stencil: true` and local clipping for the closed,
 hatched section cap; the section contour comes from `sectionContour` and can be
@@ -313,7 +380,7 @@ Each release attaches the npm package to its GitHub Release. Apps depend on that
 file, so installing needs no registry and no token:
 
 ```json
-"@meko-tech/sw-viewer-core": "https://github.com/MeKo-Tech/sw-viewer-core/releases/download/v0.3.0/meko-tech-sw-viewer-core-0.3.0.tgz"
+"@meko-tech/sw-viewer-core": "https://github.com/MeKo-Tech/sw-viewer-core/releases/download/v0.4.0/meko-tech-sw-viewer-core-0.4.0.tgz"
 ```
 
 In a bundler with manual chunks, group the package with `three`, so it stays out
@@ -324,24 +391,44 @@ To release, bump `version` in `package.json`, commit and push to main, then run
 release. Without `--publish`, it only writes the tarball to `dist/`, which an app
 can install with `bun add file:<path>` to try out changes before a release.
 
+## Upgrading from 0.3
+
+- Complete label sets lack the new texts and no longer compile. Replace them with
+  `swViewerLabels(locale)`. Partial ones show the new texts in English.
+- Code that changes `viewer.scene` (or camera, controls, renderer) must call
+  `viewer.requestRender()`. The viewer no longer draws all the time.
+- Show `issues` instead of `warnings`. `warnings` still works.
+- A worker of your own behind `parseSwInWorker` (not `/worker`) must post
+  `{ type: "parsing" }` when it starts. Without it, a file that takes longer than 60 s
+  (`startTimeoutMs`) fails with `SwWorkerStartError`.
+- The panel listens for shortcuts and Escape (see "Keyboard"). Pass `shortcuts={false}`
+  if the app uses the same keys; Escape stays. A press on a name in its tree selects the
+  component; the checkbox shows and hides it.
+- File colours are no longer washed out, so models look different.
+- Fitting the view ignores hidden components.
+
 ## Development
 
 Uses Node 24, which runs the `.ts` files directly.
 
 ```bash
 npm install --no-bin-links           # --no-bin-links: the NTFS mount refuses chmod
-SW_DECODER_REPO=../Solidworks-File-Decoder npm test
+SW_DECODER_REPO=../Solidworks-File-Decoder SW_VIEWER_FIXTURES=../CAD-Viewer-Projekt/testdaten/solidworks npm test
 npm run typecheck
 npm run demo                         # http://localhost:5173 (/react.html: the panel), .SLDPRT, .SLDASM or .SLDDRW
 node tools/inspect.ts part.SLDPRT --entries --stl out.stl --png thumb.png
 ```
 
-The sample parts aren't committed here. The tests read them from a checkout of
-`MeKo-Tech/Solidworks-File-Decoder` and compare the mesh volume with the volume
-SolidWorks reports (`tests/wahrheit_testdaten.json`).
+The sample files aren't committed here. The tests read parts and reference values from a
+checkout of `MeKo-Tech/Solidworks-File-Decoder` (`testdaten`, `tests/wahrheit_*.json`)
+and parts, assemblies and a drawing from CAD-Viewer-Projekt. Without the variables, as
+in CI, they skip what needs the files, so run them locally before a release.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). The decoder is our own work, derived from the file data alone.
+MIT, see [LICENSE](LICENSE). The decoder is our own work and rests on file data alone.
+Since 0.4.0, the one part whose origin could not be shown from files has been removed.
+
 `Solidworks-File-Decoder/extern/sldfile` (PolyForm Noncommercial) is **not** used and
-must not be copied from.
+must not be copied from. Nor may that repo's notes taken from decompiled SolidWorks
+libraries be used here.

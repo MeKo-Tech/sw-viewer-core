@@ -8,17 +8,18 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import type { SwContainer } from "../src/container.ts";
 import { readSwPreview } from "../src/index.ts";
-import { readContainerPreview } from "../src/preview.ts";
+import { parseSwFile } from "../src/parse.ts";
+import { imageSize, readContainerPreview, readLargePreview } from "../src/preview.ts";
 import { readFixture, skipUnless } from "./fixtures.ts";
 
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
-// A 1×1 24-bit DIB with a u32 length prefix, as SolidWorks stores `Preview`.
-const dib = () => {
-  const body = Buffer.alloc(40 + 4);
+// A 24-bit DIB with a u32 length prefix, as SolidWorks stores `Preview`.
+const dib = (width = 1, height = 1) => {
+  const body = Buffer.alloc(40 + 4 * width * Math.abs(height));
   body.writeUInt32LE(40, 0);
-  body.writeInt32LE(1, 4);
-  body.writeInt32LE(1, 8);
+  body.writeInt32LE(width, 4);
+  body.writeInt32LE(height, 8);
   body.writeUInt16LE(1, 12);
   body.writeUInt16LE(24, 14);
   const out = Buffer.alloc(4 + body.length);
@@ -68,6 +69,37 @@ describe("readContainerPreview", () => {
 
   it("throws on bytes that are not a SolidWorks container", async () => {
     await assert.rejects(readSwPreview(new Uint8Array(64).fill(7)));
+  });
+});
+
+describe("readLargePreview", () => {
+  const png = (width: number, height: number) => {
+    const b = Buffer.alloc(33);
+    b.set(PNG.subarray(0, 8));
+    b.writeUInt32BE(width, 16);
+    b.writeUInt32BE(height, 20);
+    return new Uint8Array(b);
+  };
+
+  it("takes a bitmap larger than the thumbnail", async () => {
+    const large = await readLargePreview(container({ Preview: dib(60, -40) }), png(6, 4));
+    assert.equal(large?.type, "image/bmp");
+    assert.deepEqual(imageSize(large!.bytes), { width: 60, height: 40 });
+  });
+
+  it("leaves a smaller, missing or broken one", async () => {
+    assert.equal(await readLargePreview(container({ Preview: dib(60, 40) }), png(60, 4)), undefined);
+    assert.equal(await readLargePreview(container({}), png(6, 4)), undefined);
+    assert.equal(await readLargePreview(container({ Preview: new Uint8Array(100) }), png(6, 4)), undefined);
+    assert.equal(await readLargePreview(container({ Preview: dib(60, 40) }), new Uint8Array(40)), undefined);
+  });
+
+  it("is in the result of a drawing with one sheet only", { skip: skipUnless("Baugr3.slddrw", "wuerfel.sldprt") }, async () => {
+    const r = await parseSwFile(readFixture("Baugr3.slddrw"));
+    assert.equal(r.sheets?.length, 1);
+    assert.deepEqual(imageSize(r.preview!), { width: 640, height: 480 });
+    assert.deepEqual(imageSize(r.previewLarge!.bytes), { width: 2858, height: 1499 });
+    assert.equal((await parseSwFile(readFixture("wuerfel.sldprt"))).previewLarge, undefined);
   });
 });
 

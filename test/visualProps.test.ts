@@ -36,20 +36,12 @@ const faceTable = Buffer.concat([
   Buffer.from("0c000000640000000200000003000000", "hex"), Buffer.alloc(36),
 ]);
 
-const appearance = ({ texture = 0, secondTexture = 0, withRealView = false, legacy = false } = {}) => Buffer.concat([
+/** A face's own appearance: COLORREF, names, six doubles, texture flag and what follows. */
+const appearance = ({ flag = 0, texture = "", material = "", rest = Buffer.alloc(60) } = {}) => Buffer.concat([
   Buffer.from("01000000ffffffff3480", "hex"),
   Buffer.from("d020800000000000c0c0c000", "hex"),
-  cString(""), cString(""), Buffer.alloc(6 * 8),
-  u32(texture), Buffer.alloc(5 * 4), cString(""), u32(0),
-  u32(Number(withRealView)),
-  ...(withRealView ? [
-    Buffer.alloc(8), cString("defaultplastic"), Buffer.alloc(81), cString(""),
-    Buffer.alloc(12), cString(""), Buffer.alloc(76), cString(""), Buffer.alloc(4),
-  ] : []),
-  ...(withRealView && legacy ? [cString(""), cString(""), cString(""), Buffer.alloc(92)] : []),
-  cString(""), u32(secondTexture),
-  // Remaining visual properties and the two words before the face footer.
-  u32(0), cString(""), Buffer.alloc(4 * 2), cString(""), Buffer.alloc(4 * (legacy ? 5 : 6)), Buffer.alloc(8),
+  cString(texture), cString(material), Buffer.alloc(6 * 8),
+  u32(flag), rest,
 ]);
 
 const faceRecord = (
@@ -61,22 +53,21 @@ const faceRecord = (
   cString(closingId),
 ]);
 
-const faceColors = (stream: Buffer, version = 19000) =>
-  readFaceColors(stream, scanFaceTables(stream), version);
+const faceColors = (stream: Buffer) => readFaceColors(stream, scanFaceTables(stream));
 
 test("reads a plain local appearance between matching face IDs", () => {
   const stream = Buffer.concat([faceTable, faceRecord(), faceTable]);
   assert.deepEqual([...faceColors(stream)], [[1, [0xd0 / 255, 0x20 / 255, 0x80 / 255]]]);
 });
 
-test("omits a face appearance with either texture flag set", () => {
-  assert.equal(faceColors(faceRecord(appearance({ texture: 1 }))).size, 0);
-  assert.equal(faceColors(faceRecord(appearance({ secondTexture: 1, withRealView: true }))).size, 0);
+test("omits a textured face appearance, with or without a texture name", () => {
+  assert.equal(faceColors(faceRecord(appearance({ flag: 1, texture: "Thread", material: "Steel" }))).size, 0);
+  assert.equal(faceColors(faceRecord(appearance({ flag: 1, material: "Steel" }))).size, 0);
 });
 
-test("reads a plain appearance with RealView properties", () => {
-  assert.equal(faceColors(faceRecord(appearance({ withRealView: true }))).size, 1);
-  assert.equal(faceColors(faceRecord(appearance({ withRealView: true, legacy: true })), 15000).size, 1);
+test("reads a plain appearance whatever follows the texture flag", () => {
+  assert.equal(faceColors(faceRecord(appearance({ material: "Steel" }))).size, 1);
+  assert.equal(faceColors(faceRecord(appearance({ rest: Buffer.alloc(7, 0xee) }))).size, 1);
 });
 
 test("omits colors for inherited body appearances in face records", () => {
@@ -90,4 +81,17 @@ test("omits an appearance when its face IDs differ", () => {
 test("omits ambiguous or truncated appearance data", () => {
   assert.equal(faceColors(faceRecord(Buffer.concat([appearance(), appearance()]))).size, 0);
   assert.equal(faceColors(faceRecord(appearance().subarray(0, 43))).size, 0);
+});
+
+test("stays fast on a stream full of overlapping long strings", () => {
+  // Every 16 bytes starts a string to the end of the stream, invalid by its last unit.
+  const filler = Buffer.alloc(2_000_000);
+  for (let at = 0; at + 16 <= filler.length; at += 16) {
+    filler.set([0xff, 0xfe, 0xff, 0xff, 0xff, 0xff], at);
+    filler.writeUInt32LE((filler.length - at - 10) >> 1, at + 6);
+  }
+  filler.writeUInt16LE(0xd800, filler.length - 2);
+  const t0 = performance.now();
+  assert.equal(faceColors(Buffer.concat([faceTable, filler])).size, 0);
+  assert.ok(performance.now() - t0 < 5000, "took too long");
 });

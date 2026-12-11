@@ -12,6 +12,7 @@ import {
   containerVersion,
   MAX_ENTRY_SIZE,
   openSwContainer,
+  readOptionalEntry,
   SwContainerError,
 } from "../src/container.ts";
 import { signedVolume } from "../src/displayMesh.ts";
@@ -169,17 +170,19 @@ const pattern = (n: number) => Uint8Array.from({ length: n }, (_, i) => (i * 7 +
 const setU32 = (b: Uint8Array, at: number, value: number) =>
   new DataView(b.buffer, b.byteOffset).setUint32(at, value, true);
 
-/** __ZLB payload as SolidWorks writes it: tag, sizes, zlib stream, 8 zero bytes. */
+/** __ZLB payload as SolidWorks writes it: tag, blocks (sizes and zlib stream), 8 zero bytes. */
 const ZLB_TAG = [0x23, 0x1d, 0xd5, 0x71, 0xda, 0x81, 0x48, 0xa2, 0xa8, 0x58, 0x98, 0xb2, 0x1b, 0x89, 0xef, 0x99];
-const zlb = (content: Uint8Array, declared = content.length) => {
+const zlbBlock = (content: Uint8Array, declared = content.length) => {
   const z = deflateSync(content);
-  const out = new Uint8Array(24 + z.length + 8);
-  out.set(ZLB_TAG);
-  setU32(out, 16, declared);
-  setU32(out, 20, z.length);
-  out.set(z, 24);
+  const out = new Uint8Array(8 + z.length);
+  setU32(out, 0, declared);
+  setU32(out, 4, z.length);
+  out.set(z, 8);
   return out;
 };
+const zlbStream = (...parts: Uint8Array[]) => new Uint8Array(Buffer.concat([Uint8Array.from(ZLB_TAG), ...parts]));
+const zlbEnd = new Uint8Array(8);
+const zlb = (content: Uint8Array, declared?: number) => zlbStream(zlbBlock(content, declared), zlbEnd);
 
 const big = pattern(5000);
 const small = text("mini stream content ".repeat(10));
@@ -227,6 +230,84 @@ describe("OLE2 container", () => {
   it("rejects a __ZLB stream declaring more than MAX_ENTRY_SIZE", async () => {
     const { bytes } = buildOle([{ name: "Huge__ZLB", data: zlb(text("x"), MAX_ENTRY_SIZE + 1) }]);
     await assert.rejects(openSwContainer(bytes).find("Huge")!.read(), /byte limit/);
+  });
+
+  const readZlb = (data: Uint8Array) =>
+    openSwContainer(buildOle([{ name: "Contents", children: [{ name: "S__ZLB", data }] }]).bytes).find("Contents/S")!.read();
+
+  it("reads no more than the caller's limit", async () => {
+    const zeros = new Uint8Array(1 << 20);
+    const content = [
+      ["Plain", pattern(5000)],
+      ["OneBlock__ZLB", zlb(zeros)],
+      ["Blocks__ZLB", zlbStream(...Array.from({ length: 64 }, () => zlbBlock(zeros)))],
+      // Without block headers the size shows only while inflating.
+      ["NoHeader__ZLB", deflateSync(zeros)],
+    ] as const;
+    const c = openSwContainer(buildOle(content.map(([name, data]) => ({ name, data }))).bytes);
+    for (const name of ["Plain", "OneBlock", "Blocks", "NoHeader"]) {
+      const e = c.find(name)!;
+      if (name !== "Plain") assert.ok(e.size < 100_000, name);
+      await assert.rejects(e.read(e.size - 1), SwContainerError, name);
+      const limit = name === "Plain" ? 4999 : 100_000;
+      await assert.rejects(e.read(limit), SwContainerError, name);
+      assert.equal(await readOptionalEntry(e, limit), undefined, name);
+      assert.equal((await readOptionalEntry(e, 64 << 20))?.length, name === "Plain" ? 5000 : name === "Blocks" ? 64 << 20 : 1 << 20, name);
+    }
+  });
+
+  it("takes an oversized XML stream for absent", async () => {
+    const xml = text(`<Keywords><Configuration id="0" Name="Default"/><Extrusion id="24" Name="Boss1"/></Keywords>`);
+    const part = (mb: number) => {
+      const spaces = new Uint8Array(1 << 20).fill(32);
+      const data = zlbStream(zlbBlock(xml), ...Array.from({ length: mb }, () => zlbBlock(spaces)), zlbEnd);
+      return buildOle([
+        { name: "Contents", children: [{ name: "Config-0-Partition", data: text("x") }] },
+        { name: "swXmlContents", children: [{ name: "KeyWords__ZLB", data }] },
+      ]).bytes;
+    };
+    assert.equal((await parseSwFile(part(1))).features?.length, 1);
+    assert.equal((await parseSwFile(part(16))).features, undefined);
+  });
+
+  it("joins the blocks of a __ZLB stream", async () => {
+    const blocks = [pattern(1 << 20), pattern(70_000).reverse(), text("last")];
+    for (let n = 1; n <= blocks.length; n++) {
+      const content = new Uint8Array(Buffer.concat(blocks.slice(0, n)));
+      const packed = blocks.slice(0, n).map((b) => zlbBlock(b));
+      assert.deepEqual(await readZlb(zlbStream(...packed, zlbEnd)), content, `${n} blocks`);
+      assert.deepEqual(await readZlb(zlbStream(...packed)), content, `${n} blocks without the zero sizes`);
+    }
+    // What follows the zero sizes is not content.
+    assert.deepEqual(await readZlb(zlbStream(zlbBlock(small), zlbEnd, text("junk"))), small);
+    assert.equal((await readZlb(zlbStream(zlbEnd))).length, 0);
+  });
+
+  it("rejects truncated and inconsistent __ZLB blocks instead of dropping them", async () => {
+    const first = zlbBlock(big);
+    const second = zlbBlock(small);
+    for (const [data, message] of [
+      [zlbStream(first, second.subarray(0, second.length - 1)), /truncated/],
+      [zlbStream(first, second.subarray(0, 8)), /truncated/],
+      [zlbStream(first, second.subarray(0, 5)), /truncated/],
+      [zlbStream(first, zlbBlock(small, small.length + 1), zlbEnd), /of its declared/],
+      [zlbStream(first, zlbBlock(small, small.length - 1), zlbEnd), /more than its declared/],
+      [zlbStream(first, zlbBlock(small, 0), zlbEnd), /block of 0 bytes/],
+      [zlbStream(first, Uint8Array.of(9, 0, 0, 0, 0, 0, 0, 0), second, zlbEnd), /compressed to 0/],
+      [zlbStream(first, Uint8Array.of(4, 0, 0, 0, 4, 0, 0, 0, 1, 2, 3, 4), zlbEnd), /could not inflate/],
+    ] as const) {
+      await assert.rejects(readZlb(data), (e: unknown) => e instanceof SwContainerError && message.test(e.message), String(message));
+    }
+  });
+
+  it("limits the total size and the number of __ZLB blocks before inflating any", async () => {
+    const first = zlbBlock(big);
+    await assert.rejects(readZlb(zlbStream(first, zlbBlock(small, MAX_ENTRY_SIZE - big.length + 1), zlbEnd)), /byte limit/);
+    // 100,000 tiny blocks: valid, but each would start an inflater.
+    const tiny = zlbBlock(text("x"));
+    const t0 = performance.now();
+    await assert.rejects(readZlb(zlbStream(...new Array<Uint8Array>(100_000).fill(tiny), zlbEnd)), /blocks/);
+    assert.ok(performance.now() - t0 < 2000, "took too long");
   });
 
   it("detects a cycle in a FAT chain", async () => {

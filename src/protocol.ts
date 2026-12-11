@@ -8,6 +8,7 @@ export interface SwParseRequest {
 }
 
 export type SwParseReply =
+  /** The worker has the file and starts parsing: the host's parse timeout begins. */
   | { type: "parsing" }
   | { type: "done"; result: SwParseResult }
   | { type: "error"; error: string };
@@ -24,6 +25,9 @@ export const transferables = (r: SwParseResult): ArrayBuffer[] => {
   }
   if (r.preview) {
     out.add(r.preview.buffer as ArrayBuffer);
+  }
+  if (r.previewLarge) {
+    out.add(r.previewLarge.bytes.buffer as ArrayBuffer);
   }
   for (const s of r.sheets ?? []) {
     out.add(s.image.buffer as ArrayBuffer);

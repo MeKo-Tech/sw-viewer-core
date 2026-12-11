@@ -145,6 +145,8 @@ export class SwViewCube {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1.15, 1.15, 1.15, -1.15, 0.1, 10);
   private readonly pieces: Piece[] = [];
+  /** Called when the highlighted piece changed, i.e. the cube needs a redraw. */
+  onHoverChange: (() => void) | null = null;
   private hovered: Piece | null = null;
   private readonly raycaster = new THREE.Raycaster();
   private readonly hoverColor: THREE.Color;
@@ -235,8 +237,15 @@ export class SwViewCube {
       if (this.hovered) for (const m of this.hovered.material) m.color.copy(m.userData.base);
       this.hovered = p;
       if (p) for (const m of p.material) m.color.copy(this.hoverColor);
+      this.onHoverChange?.();
     }
     return !!p;
+  }
+
+  /** Drops the highlight, e.g. when the pointer left the canvas. */
+  clearHover() {
+    // No point lies inside an empty rectangle.
+    this.hover(-1, -1, { left: 0, top: 0, width: 0, height: 0 } as DOMRect);
   }
 
   /** Draws the cube over the frame just rendered, oriented like `camera`. */
