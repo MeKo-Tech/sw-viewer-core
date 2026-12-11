@@ -1,6 +1,8 @@
 // Part color from the first "moVisualProperties_c" record: the class name is
-// followed by a Windows COLORREF (bytes R, G, B, 0), 8 more bytes, and then an
-// MFC Unicode CString. The body-color reader uses this name as a texture heuristic.
+// followed by a Windows COLORREF (bytes R, G, B, 0), 8 more bytes, and then an MFC
+// Unicode CString. The body-color reader takes a non-empty string as a texture name:
+// it is "" or "texture" in the samples, and those with "texture" (whose texture flag,
+// see `plainColor`, is 1) are not shown in the stored color. Face colors: `readFaceColors`.
 
 import type { FaceTess } from "./displayMesh.ts";
 import { readMfcUnicodeString } from "./mfc.ts";
@@ -38,42 +40,40 @@ export const readBodyColor = (stream: Uint8Array): Rgb | undefined => {
 const viewOf = (bytes: Uint8Array) =>
   new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-const readU32 = (view: DataView, at: number) =>
-  at + 4 <= view.byteLength ? view.getUint32(at, true) : undefined;
+/** Face ids and appearance names are short. The limit keeps a crafted stream full of
+ *  overlapping long strings from being decoded over and over. */
+const MAX_STRING_BYTES = 4096;
 
-const afterRealView = (bytes: Uint8Array, offset: number, version: number) => {
-  // Numeric fields between the variable-length RealView strings.
-  const stringOffsets = version < 0x46ba ? [8, 81, 12, 76, 4, 0, 0] : [8, 81, 12, 76];
-  for (const skip of stringOffsets) {
-    const field = readMfcUnicodeString(bytes, offset + skip);
-    if (!field) return undefined;
-    offset = field.nextOffset;
-  }
-  return offset + (version < 0x46ba ? 92 : 4);
+const readShortString = (bytes: Uint8Array, offset: number) => {
+  const s = readMfcUnicodeString(bytes.subarray(offset, offset + MAX_STRING_BYTES), 0);
+  return s && { value: s.value, nextOffset: offset + s.nextOffset };
 };
 
-const plainFaceColor = (bytes: Uint8Array, namesEnd: number, version: number): Rgb | undefined => {
-  const view = viewOf(bytes);
-  // The texture flag follows six doubles for the material's lighting properties.
-  const textureAt = namesEnd + 6 * 8;
-  if (readU32(view, textureAt) !== 0) return undefined;
+/** Doubles between an appearance's names and its texture flag; in the samples all in 0…1,
+ *  presumably lighting. */
+const LIGHTING_DOUBLES = 6;
 
-  const extra = readMfcUnicodeString(bytes, textureAt + 4 + 5 * 4);
-  if (!extra) return undefined;
-  const realViewAt = extra.nextOffset + 4;
-  const realViewFlag = readU32(view, realViewAt);
-  if (realViewFlag !== 0 && realViewFlag !== 1) return undefined;
-  const realViewEnd = realViewFlag === 1
-    ? afterRealView(bytes, realViewAt + 4, version)
-    : realViewAt + 4;
-  if (realViewEnd === undefined) return undefined;
-  const extraName = readMfcUnicodeString(bytes, realViewEnd);
-  if (!extraName || readU32(view, extraName.nextOffset) !== 0) return undefined;
-
+/**
+ * Color of an appearance, from its COLORREF at offset 0 to the texture flag after the
+ * names, or undefined when it is textured.
+ *
+ * The samples show the flag: 1 in every appearance with a texture name (and in one
+ * without), 0 in all others, which are body or inherited appearances. They do not show
+ * that a face's own appearance with flag 0 is drawn in its COLORREF, since every one
+ * they have (107 threads, one unnamed) has flag 1; that is assumed from the bodies.
+ */
+const plainColor = (bytes: Uint8Array, namesEnd: number): Rgb | undefined => {
+  const textureAt = namesEnd + 8 * LIGHTING_DOUBLES;
+  if (textureAt + 4 > bytes.length || viewOf(bytes).getUint32(textureAt, true) !== 0) return undefined;
   return [bytes[0] / 255, bytes[1] / 255, bytes[2] / 255];
 };
 
-const readLocalAppearance = (bytes: Uint8Array, version: number): Rgb | undefined => {
+/**
+ * Color of the only appearance in `bytes`: u32 1, u32 0xFFFFFFFF, an MFC class tag,
+ * then COLORREF, 8 bytes and two CStrings (texture, material). Two appearances are
+ * ambiguous and give none; no sample face has two.
+ */
+const readLocalAppearance = (bytes: Uint8Array): Rgb | undefined => {
   const view = viewOf(bytes);
   let appearance: { bytes: Uint8Array; namesEnd: number } | undefined;
   for (let at = 0; at + 30 <= bytes.length; at++) {
@@ -84,23 +84,28 @@ const readLocalAppearance = (bytes: Uint8Array, version: number): Rgb | undefine
     const colorAt = at + 10;
     if (classTag <= 0x8000 || classTag === 0xffff || bytes[colorAt + 3] !== 0) continue;
     const payload = bytes.subarray(colorAt);
-    const name = readMfcUnicodeString(payload, 12);
-    const file = name && readMfcUnicodeString(payload, name.nextOffset);
-    if (!file) continue;
+    const name = readShortString(payload, 12);
+    const material = name && readShortString(payload, name.nextOffset);
+    if (!material) continue;
     if (appearance) return undefined;
-    appearance = { bytes: payload, namesEnd: file.nextOffset };
+    appearance = { bytes: payload, namesEnd: material.nextOffset };
   }
-  return appearance && plainFaceColor(appearance.bytes, appearance.namesEnd, version);
+  return appearance && plainColor(appearance.bytes, appearance.namesEnd);
 };
 
-const readFaceColor = (bytes: Uint8Array, version: number) => {
+/**
+ * Color of the appearance between the two copies of a face's id. The 20 bytes before
+ * the second copy are u32 1, 0xFFFFFFFF, scope, node id and 0. In the samples the faces
+ * with an appearance of their own have scope 0; scope 2 marks an inherited one.
+ */
+const readFaceColor = (bytes: Uint8Array) => {
   const view = viewOf(bytes);
   const idEnds = new Map<string, number>();
   let hasLocalPair = false;
   let color: Rgb | undefined;
   for (let at = 0; at + 4 <= bytes.length; at++) {
     if (bytes[at] !== 0xff || bytes[at + 1] !== 0xfe || bytes[at + 2] !== 0xff) continue;
-    const id = readMfcUnicodeString(bytes, at);
+    const id = readShortString(bytes, at);
     if (!id) continue;
     if ((id.value.startsWith("mo") || id.value.startsWith("<")) && id.value.endsWith("\n") && id.value.includes("_c,")) {
       const idEnd = idEnds.get(id.value);
@@ -112,7 +117,7 @@ const readFaceColor = (bytes: Uint8Array, version: number) => {
           view.getUint32(footer + 16, true) === 0) {
         if (hasLocalPair) return undefined;
         hasLocalPair = true;
-        color = readLocalAppearance(bytes.subarray(idEnd, footer), version);
+        color = readLocalAppearance(bytes.subarray(idEnd, footer));
       }
       idEnds.set(id.value, id.nextOffset);
     }
@@ -121,20 +126,23 @@ const readFaceColor = (bytes: Uint8Array, version: number) => {
   return color;
 };
 
-/** Plain face overrides from the cached tessellation. Missing entries inherit the mesh color. */
+/**
+ * Plain face overrides from the cached tessellation, by face index. Missing entries
+ * inherit the mesh color. None of the sample parts has one, see `plainColor`.
+ */
 export const readFaceColors = (
   stream: Uint8Array,
   faces: readonly FaceTess[],
-  version: number | undefined,
+  /** Ignored; kept for callers of earlier versions. */
+  _version?: number,
 ) => {
   const colors = new Map<number, Rgb>();
-  if (version === undefined || version < 15000 || version > 19000) return colors;
   for (let index = 0; index < faces.length; index++) {
     const face = faces[index];
     const end = faces[index + 1]?.offset ?? stream.length;
     // Three 16-byte headers, then the data for each channel through the normals.
     const start = face.offset + 3 * 16 + 4 * (face.stripLengths.length + face.positions.length + face.normals.length);
-    const color = readFaceColor(stream.subarray(start, end), version);
+    const color = readFaceColor(stream.subarray(start, end));
     if (color) colors.set(index, color);
   }
   return colors;
