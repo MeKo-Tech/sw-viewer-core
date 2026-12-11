@@ -239,7 +239,25 @@ describe("analyzeResult", () => {
     analyzeResult(r, 10);
     assert.equal(r.meshes[0].faces, undefined);
     assert.match(r.warnings[0], /geometry analysis skipped/);
+    const vertices = r.meshes[0].positions.length / 3;
+    assert.deepEqual(r.issues, [{ code: "analysis-skipped", severity: "info", params: { vertices, budget: 10 } }]);
     near(r.stats!.area, 6e4, 1e-6);
+  });
+});
+
+describe("analyzeMesh on damaged coordinates", () => {
+  it("stays fast when they are huge or not numbers", () => {
+    for (const value of [() => NaN, (i: number) => 1e30 * (i + 1)]) {
+      const n = 150_000;
+      const mesh: SwMesh = {
+        positions: Float32Array.from({ length: 3 * n }, (_, i) => value(i)),
+        normals: new Float32Array(3 * n).fill(0.5),
+        indices: Uint32Array.from({ length: n }, (_, i) => i),
+      };
+      const t0 = performance.now();
+      analyzeMesh(mesh);
+      assert.ok(performance.now() - t0 < 5000, "took too long");
+    }
   });
 });
 

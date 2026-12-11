@@ -3,6 +3,7 @@
 // analyzeFace, analyzeEdge, buildModel) and rewritten on flat typed arrays so a part
 // with a million vertices analyses in well under a second.
 
+import { addIssue } from "../issues.ts";
 import type { SwEdgeInfo, SwFaceInfo, SwMesh, SwModelStats, SwParseResult, Vec3 } from "../types.ts";
 import {
   add,
@@ -260,6 +261,23 @@ const mix = (h: number) => {
   return (h ^ (h >>> 16)) >>> 0;
 };
 
+const hashFloats = new Float64Array(3);
+const hashWords = new Uint32Array(hashFloats.buffer);
+
+/** Hash of a grid cell. It uses every bit: huge coordinates (garbage in a damaged file)
+ *  would all fall on one table slot if cut to 32 bits, and probing would turn quadratic. */
+const cellHash = (x: number, y: number, z: number) => {
+  hashFloats[0] = x;
+  hashFloats[1] = y;
+  hashFloats[2] = z;
+  let h = 0;
+  for (let i = 0; i < 6; i++) h = Math.imul(h ^ (h >>> 15) ^ hashWords[i], 0x9e3779b1);
+  return mix(h);
+};
+
+/** Grid coordinate: no NaN (never equal to itself) and no -0 (a different bit pattern). */
+const cell = (v: number) => Math.round(v / WELD) || 0;
+
 /**
  * Welds vertices whose coordinates round to the same 1e-4 mm grid cell. Returns the
  * welded id per vertex and the welded positions.
@@ -274,10 +292,10 @@ const weld = (positions: Float32Array) => {
   const ids = new Int32Array(nv);
   let count = 0;
   for (let i = 0; i < nv; i++) {
-    const x = Math.round(positions[3 * i] / WELD);
-    const y = Math.round(positions[3 * i + 1] / WELD);
-    const z = Math.round(positions[3 * i + 2] / WELD);
-    let h = mix(Math.imul(x | 0, 73856093) ^ Math.imul(y | 0, 19349663) ^ Math.imul(z | 0, 83492791)) & mask;
+    const x = cell(positions[3 * i]);
+    const y = cell(positions[3 * i + 1]);
+    const z = cell(positions[3 * i + 2]);
+    let h = cellHash(x, y, z) & mask;
     for (;;) {
       const slot = table[h];
       if (slot < 0) {
@@ -702,9 +720,9 @@ export const snapPoints = (mesh: SwMesh): SwSnapPoint[] => {
 
 /**
  * Analyses every distinct mesh of a parse result once (assembly instances share their
- * `positions`) and sets `result.stats`. Skips the face/edge analysis with a warning
+ * `positions`) and sets `result.stats`. Skips the face/edge analysis with an issue
  * when the distinct meshes have more than `budget` vertices together; the stats are
- * computed either way. Never throws: a failure becomes a warning.
+ * computed either way. Never throws: a failure becomes an issue.
  */
 export const analyzeResult = (result: SwParseResult, budget = GEOMETRY_VERTEX_BUDGET): void => {
   if (!result.meshes.length) return;
@@ -714,9 +732,7 @@ export const analyzeResult = (result: SwParseResult, budget = GEOMETRY_VERTEX_BU
     let vertices = 0;
     for (const m of unique.values()) vertices += m.positions.length / 3;
     if (vertices > budget) {
-      result.warnings.push(
-        `geometry analysis skipped: ${vertices} vertices exceed the budget of ${budget}`
-      );
+      addIssue(result, "analysis-skipped", { vertices, budget });
     } else {
       for (const m of unique.values()) analyzeMesh(m);
       for (const m of result.meshes) {
@@ -730,6 +746,6 @@ export const analyzeResult = (result: SwParseResult, budget = GEOMETRY_VERTEX_BU
     result.stats = computeStats(result.meshes);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    result.warnings.push(`geometry analysis failed: ${message}`);
+    addIssue(result, "analysis-failed", { message });
   }
 };

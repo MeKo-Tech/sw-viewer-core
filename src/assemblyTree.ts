@@ -5,6 +5,7 @@
 // of suppressed sub-assemblies) is ported from MeKo's CAD-Viewer-Projekt (`src/sw.js`,
 // `parseAssembly`). Layout notes: docs/format.md, "Assembly display caches".
 
+import { addIssue, type SwIssueSink } from "./issues.ts";
 import type { SwComponentNode } from "./types.ts";
 import { parseXml, type XmlElement } from "./xml.ts";
 
@@ -19,7 +20,7 @@ export interface SwTreeLeaf {
   suppressed: boolean;
 }
 
-export interface SwComponentTree {
+export interface SwComponentTree extends SwIssueSink {
   roots: SwComponentNode[];
   /** Part instances in tree order, suppressed ones included. */
   leaves: SwTreeLeaf[];
@@ -28,7 +29,6 @@ export interface SwComponentTree {
    * assembly model in the file; the cache directory names instances `Name-N@Assembly`.
    */
   componentKeys: Map<string, string>;
-  warnings: string[];
 }
 
 const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
@@ -36,6 +36,13 @@ const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 const MAX_TREE_DEPTH = 64;
 /** Instance limit, so a crafted tree with shared sub-assemblies cannot explode. */
 const MAX_TREE_NODES = 100_000;
+
+/** Total length limit of the instance ids, which nesting multiplies. */
+const MAX_TREE_ID_CHARS = 32_000_000;
+/** Names and paths are cut here (Windows paths rarely pass 260), as each instance repeats them. */
+const MAX_NAME_CHARS = 1024;
+
+const clip = (value: string | undefined) => value?.slice(0, MAX_NAME_CHARS) ?? "";
 
 const isYes = (value: string | undefined) => /^(yes|true|1)$/i.test(value?.trim() ?? "");
 
@@ -83,8 +90,6 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
     return;
   }
   if (!doc) return;
-  const warnings: string[] = [];
-
   const files = new Map<string, { path: string; type: string }>();
   let rootFileId: string | undefined;
   const models: XmlElement[] = [];
@@ -94,7 +99,7 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
       if (c.localName === "swFile") {
         const id = c.attributes.id;
         if (id !== undefined && !files.has(id)) {
-          files.set(id, { path: c.attributes.swPath ?? "", type: (c.attributes.swDocType ?? "").toUpperCase() });
+          files.set(id, { path: clip(c.attributes.swPath), type: (c.attributes.swDocType ?? "").toUpperCase() });
           rootFileId ??= id;
         }
       } else if (c.localName === "swModel") models.push(c);
@@ -105,7 +110,13 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
   };
   walkDoc(doc);
 
-  const references = (m: XmlElement) => m.children.filter((c) => c.localName === "swReference");
+  // Looked up once per reference to a model, so it must not filter the children again.
+  const referencesOf = new Map<XmlElement, XmlElement[]>();
+  const references = (m: XmlElement) => {
+    let refs = referencesOf.get(m);
+    if (!refs) referencesOf.set(m, (refs = m.children.filter((c) => c.localName === "swReference")));
+    return refs;
+  };
   const modelById = new Map<string, XmlElement>();
   for (const m of models) if (m.attributes.id !== undefined) modelById.set(m.attributes.id, m);
   // One assembly model (the one listing the components) per referenced file.
@@ -127,10 +138,10 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
   if (!root) return;
 
   const partKeyOf = (r: XmlElement) =>
-    fileOf(modelById.get(r.attributes.swModelRef ?? "")).path + "|" + (r.attributes.swConfigurationName ?? "");
+    fileOf(modelById.get(r.attributes.swModelRef ?? "")).path + "|" + clip(r.attributes.swConfigurationName);
   const instanceName = (r: XmlElement) => {
-    const name = r.attributes.swComponentName || r.attributes.swName || "Component";
-    const number = r.attributes.swReferenceNumber;
+    const name = clip(r.attributes.swComponentName || r.attributes.swName || "Component");
+    const number = clip(r.attributes.swReferenceNumber);
     return number ? name + "-" + number : name;
   };
 
@@ -149,6 +160,7 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
   /** Next "#n" suffix to try per base id; ids only grow, so the smallest free n never drops. */
   const nextSuffix = new Map<string, number>();
   let nodeCount = 0;
+  let idChars = 0;
   let malformed = 0;
   let truncated = false;
   const walk = (
@@ -161,14 +173,15 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
   ): SwComponentNode[] => {
     const out: SwComponentNode[] = [];
     for (const r of references(model)) {
-      if (++nodeCount > MAX_TREE_NODES) {
-        truncated = true;
-        break;
-      }
       const sub = modelById.get(r.attributes.swModelRef ?? "");
       const file = fileOf(sub);
       const name = instanceName(r);
       const base = prefix + name;
+      idChars += base.length;
+      if (++nodeCount > MAX_TREE_NODES || idChars > MAX_TREE_ID_CHARS) {
+        truncated = true;
+        break;
+      }
       let id = base;
       if (ids.has(id)) {
         let n = nextSuffix.get(base) ?? 2;
@@ -181,7 +194,7 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
       const matrix = multiplyMatrices(parentMatrix, local ?? IDENTITY);
       const suppressed = isYes(r.attributes.swSuppressed);
       const hidden = hiddenUp || isYes(r.attributes.swHidden);
-      const configuration = r.attributes.swConfigurationName || undefined;
+      const configuration = clip(r.attributes.swConfigurationName) || undefined;
       const subAssembly = file.type === "ASSEMBLY" ? asmModelOf(sub) : sub && references(sub).length ? sub : undefined;
       const node: SwComponentNode = {
         id,
@@ -211,9 +224,10 @@ export const parseComponentTree = (input: Uint8Array | string): SwComponentTree 
     return out;
   };
   const roots = walk(root, IDENTITY, "", 0, false, new Set([root]));
-  if (malformed) warnings.push(malformed + " component transforms in the assembly tree are malformed; using identity");
-  if (truncated) warnings.push("the assembly tree is too deep, too large or cyclic; it was cut off");
-  return { roots, leaves, componentKeys, warnings };
+  const tree: SwComponentTree = { roots, leaves, componentKeys, warnings: [] };
+  if (malformed) addIssue(tree, "assembly-tree-transforms", { count: malformed });
+  if (truncated) addIssue(tree, "assembly-tree-truncated");
+  return tree;
 };
 
 /** Cache names chain `Name-N@Assembly` segments; the tree id chains `Name-N`. */

@@ -3,6 +3,13 @@ import { it } from "node:test";
 import { directoryOrder, readAssembly, readAssemblyMeshes } from "../src/assembly.ts";
 import { instancePathOf, parseComponentTree } from "../src/assemblyTree.ts";
 import type { SwContainer, SwEntry } from "../src/container.ts";
+import { issueText, type SwIssueSink } from "../src/issues.ts";
+
+/** Codes of the issues, after checking that the warnings are their texts. */
+const codes = ({ issues = [], warnings }: SwIssueSink) => {
+  assert.deepEqual(warnings, issues.map(issueText));
+  return issues.map((issue) => issue.code);
+};
 
 const u16 = (value: number) => {
   const b = Buffer.alloc(2);
@@ -147,7 +154,7 @@ it("leaves geometry without a validated component unrendered", async () => {
   const result = await readAssemblyMeshes(container(), face, 3);
 
   assert.deepEqual(result.meshes, []);
-  assert.ok(result.warnings.length > 0);
+  assert.deepEqual(codes(result), ["assembly-records-missing"]);
 });
 
 it("keeps the face ranges of surrounding instances when a transform is unsupported", async () => {
@@ -295,13 +302,14 @@ it("never throws on malformed trees", () => {
 
   const badTransform = parseComponentTree(treeXml().replace(T_AT_Y, "1 2 x"));
   assert.ok(badTransform);
-  assert.ok(badTransform.warnings.some((w) => /transform/.test(w)));
+  assert.deepEqual(codes(badTransform), ["assembly-tree-transforms"]);
+  assert.deepEqual(badTransform.issues?.[0].params, { count: 1 });
   near(badTransform.leaves[0].matrix, badTransform.leaves[1].matrix);
 
   // Sub references itself: the walk stops instead of recursing forever.
   const cyclic = parseComponentTree(treeXml().replace(reference(21, "plate", 2, 13, T_IDENTITY), reference(21, "Sub", 9, 12, T_IDENTITY)));
   assert.ok(cyclic);
-  assert.ok(cyclic.warnings.some((w) => /cyclic/.test(w)));
+  assert.deepEqual(codes(cyclic), ["assembly-tree-truncated"]);
 });
 
 it("maps cache instance names to tree ids, also for files saved as a copy", () => {
@@ -398,7 +406,7 @@ it("falls back to body headers and the directory order when the directory rows d
   ]);
   assert.equal(result.meshes[1].positions, result.meshes[2].positions);
   assert.equal(result.meshes[1].matrix?.[13], 20);
-  assert.ok(result.warnings.some((w) => /directory order/.test(w)));
+  assert.deepEqual(codes(result), ["assembly-cache-order"]);
 
   // Without a directory, bodies follow the order in which parts first appear in the tree.
   const swapped = Buffer.concat([quad, bodyHeader(1, 1), face]);
@@ -413,7 +421,8 @@ it("does not guess when a cache stream has no body headers", async () => {
   const result = await readAssembly(c, undefined, 7);
   assert.deepEqual(result.meshes, []);
   assert.equal(result.components?.length, 3);
-  assert.ok(result.warnings.some((w) => /unavailable for 3 of 3/.test(w)));
+  assert.deepEqual(codes(result), ["assembly-geometry-missing"]);
+  assert.deepEqual(result.issues?.[0].params, { missing: 3, total: 3 });
 });
 
 it("keeps the cache placements when the tree is unreadable or matches nothing", async () => {
@@ -421,14 +430,24 @@ it("keeps the cache placements when the tree is unreadable or matches nothing", 
   const garbage = await readAssembly(container(treeEntry("not xml")), stream, 3);
   assert.deepEqual(garbage.meshes.map((m) => m.name), ["plate-1@Asm"]);
   assert.equal(garbage.components, undefined);
-  assert.ok(garbage.warnings.some((w) => /tree could not be read/.test(w)));
+  assert.deepEqual(codes(garbage), ["assembly-tree-unreadable"]);
 
   const unmatched = await readAssembly(container(treeEntry(twoPartTree)), stream, 3);
   assert.deepEqual(unmatched.meshes.map((m) => m.name), ["plate-1@Asm"]);
   assert.equal(unmatched.components?.length, 3);
-  assert.ok(unmatched.warnings.some((w) => /without the component tree/.test(w)));
+  assert.deepEqual(codes(unmatched), ["assembly-geometry-missing", "assembly-tree-unused"]);
+
+  const badDirectory = await readAssembly(
+    container({ ...treeEntry(twoPartTree), "FaceTessellations/Directory": u32(9, 9, 9) }), stream, 3);
+  assert.deepEqual(codes(badDirectory), [
+    "assembly-cache-directory", "assembly-geometry-missing", "assembly-tree-unused", "assembly-cache-directory",
+  ]);
 
   assert.deepEqual(await readAssembly(container(), undefined, 3), { meshes: [], warnings: [] });
+  // An OLE2 file can list a tree whose compressed stream holds nothing.
+  const empty = container(treeEntry(" "));
+  empty.entries[0].read = async () => new Uint8Array(0);
+  assert.deepEqual(await readAssembly(empty, undefined, 3), { meshes: [], warnings: [] });
 });
 
 it("suffixes same-named siblings in order and handles many of them quickly", () => {
@@ -529,4 +548,33 @@ it("directoryOrder handles thousands of instances quickly", () => {
   assert.ok(performance.now() - t0 < 1000, "took too long");
   assert.equal(order.length, 20_000);
   assert.equal(order[123], "C:\\parts\\part123.SLDPRT|Default");
+});
+
+it("stays fast on a tree that refers to one large model over and over", () => {
+  const many = (name: string, model: number, suppressed: string) => Array.from({ length: 20_000 }, (_, i) =>
+    `<swReference swComponentName="${name}" swReferenceNumber="${i}" swModelRef="${model}" swSuppressed="${suppressed}"/>`).join("");
+  const xml = `<s><swFile id="1" swDocType="ASSEMBLY" swPath="t"/><swFile id="2" swDocType="ASSEMBLY" swPath="u"/>
+    <swModel id="1" swFileRef="1">${many("sub", 2, "YES")}</swModel><swModel id="2" swFileRef="2">${many("p", 3, "NO")}</swModel></s>`;
+  const t0 = performance.now();
+  assert.equal(parseComponentTree(xml)?.roots.length, 20_000);
+  assert.ok(performance.now() - t0 < 5000, "took too long");
+});
+
+it("cuts off a tree whose nested names grow without bounds", () => {
+  const name = "n".repeat(5000);
+  const model = (id: number, refs: number) => `<swModel id="${id}" swFileRef="${id}">${
+    Array.from({ length: refs }, (_, i) => `<swReference swComponentName="${name}" swReferenceNumber="${i}" swModelRef="${id + 1}"/>`).join("")
+  }</swModel>`;
+  const xml = `<s><swFile id="0" swDocType="ASSEMBLY" swPath="t"/>${Array.from({ length: 17 }, (_, i) => model(i, 2)).join("")}</s>`;
+  const tree = parseComponentTree(xml)!;
+  assert.deepEqual(codes(tree).slice(-1), ["assembly-tree-truncated"]);
+  assert.ok(tree.roots[0].name.length < 1100);
+  assert.ok(tree.leaves.reduce((sum, leaf) => sum + leaf.node.id.length, 0) < 32_000_000);
+});
+
+it("gives up on a directory order with a crafted number of matches", () => {
+  const keys = new Map(Array.from({ length: 2000 }, (_, i) => [`asm${i}|p-1`, `k${i}`]));
+  const t0 = performance.now();
+  assert.deepEqual(directoryOrder(Buffer.from("p-1@x 000-000-001 ".repeat(2000), "utf16le"), keys), []);
+  assert.ok(performance.now() - t0 < 5000, "took too long");
 });

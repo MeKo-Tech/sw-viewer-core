@@ -4,8 +4,9 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseComponentTree } from "../src/assemblyTree.ts";
-import { previewDibToBmp, readPartBlocks, readSheets } from "../src/drawing.ts";
+import { previewDibToBmp, readDrawing, readPartBlocks, readSheets } from "../src/drawing.ts";
 import type { SwContainer } from "../src/container.ts";
+import { issueText } from "../src/issues.ts";
 import { parseSwFile } from "../src/parse.ts";
 import { transferables } from "../src/protocol.ts";
 import { readFixture, skipUnless } from "./fixtures.ts";
@@ -123,6 +124,25 @@ describe("drawing streams", () => {
     const xml = `<swSolidWorks><swModelList>${models.join("")}</swModelList></swSolidWorks>`;
     const tree = parseComponentTree(xml)!;
     assert.ok(tree.warnings.some((w) => /cut off/.test(w)));
+    assert.ok(tree.issues?.some((i) => i.code === "assembly-tree-truncated"));
+  });
+
+  it("reports the issues of the model cache with their texts", async () => {
+    const xml = `<s><swFile id="1" swDocType="ASSEMBLY" swPath="t.SLDASM"/><swFile id="2" swDocType="PART" swPath="A.SLDPRT"/>
+      <swFile id="3" swDocType="PART" swPath="missing.SLDPRT"/><swModel id="2" swFileRef="2"/><swModel id="3" swFileRef="3"/>
+      <swModel id="1" swFileRef="1"><swReference swComponentName="A" swModelRef="2"/><swReference swComponentName="M" swModelRef="3"/></swModel></s>`;
+    const vbLists = Buffer.concat([cstring("A.SLDPRT"), faceTable(0), cstring("A.SLDPRT"), faceTable(1)]);
+    const c = container({ "Contents/VBLists": vbLists, "swXmlContents/xmlstream-1": new TextEncoder().encode(xml) });
+    const r = await readDrawing(c, 1000);
+    assert.equal(r.meshes.length, 1);
+    assert.deepEqual(r.issues?.slice(-1), [{ code: "drawing-geometry-missing", severity: "warning", params: { missing: 1, total: 2 } }]);
+    assert.deepEqual(r.issues?.map((i) => i.code), ["drawing-model-repeated", "assembly-tree-transforms", "drawing-geometry-missing"]);
+    assert.deepEqual(r.warnings, r.issues?.map(issueText));
+
+    const tooLarge = await readDrawing(c, 1);
+    assert.deepEqual(tooLarge.meshes, []);
+    assert.deepEqual(tooLarge.issues?.map((i) => i.code), ["drawing-model-unreadable"]);
+    assert.deepEqual(tooLarge.warnings, tooLarge.issues?.map(issueText));
   });
 });
 
