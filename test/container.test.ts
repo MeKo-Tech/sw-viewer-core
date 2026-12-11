@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { crc32, deflateRawSync } from "node:zlib";
-import { MAX_ENTRY_SIZE, openSwContainer, SwContainerError } from "../src/container.ts";
+import { MAX_ENTRY_SIZE, openSwContainer, readOptionalEntry, SwContainerError } from "../src/container.ts";
 
 const MARKER = [0x14, 0x00, 0x06, 0x00, 0x08, 0x00];
 
@@ -76,6 +76,17 @@ describe("container entries", () => {
     // Unbounded inflation would have buffered all 64 MiB.
     const grown = process.memoryUsage().arrayBuffers - heapBefore;
     assert.ok(grown < 32 * 1024 * 1024, `buffered ${grown} bytes`);
+  });
+
+  it("rejects a declared size above the caller's limit", async () => {
+    const content = new Uint8Array(1000).fill(7);
+    const e = entryOf(buildContainer("Contents/DisplayLists", deflateRawSync(content), { size: 1000, crc: crc32(content) }));
+    await assert.rejects(e.read(999), /more than the 999 byte limit/);
+    assert.equal(await readOptionalEntry(e, 999), undefined);
+    assert.deepEqual(await readOptionalEntry(e, 1000), content);
+    assert.equal(await readOptionalEntry(undefined, 1000), undefined);
+    const huge = entryOf(buildContainer("Contents/DisplayLists", new Uint8Array(9), { size: MAX_ENTRY_SIZE + 1, crc: 0 }));
+    await assert.rejects(huge.read(Infinity), /byte limit/);
   });
 
   it("rejects a declared size above the cap without inflating", async () => {

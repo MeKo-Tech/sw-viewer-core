@@ -118,6 +118,8 @@ export interface SwModelStats {
   volume: number;
   /** mm². */
   area: number;
+  /** Centre of volume; absent without a volume. */
+  centroid?: Vec3;
 }
 
 export interface SwSheet {

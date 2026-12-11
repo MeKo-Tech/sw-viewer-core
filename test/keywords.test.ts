@@ -73,6 +73,61 @@ describe("parseKeyWords", () => {
     assert.deepEqual(listFeatures(imported.features, new Set()), []);
   });
 
+  describe("nesting", () => {
+    const list = (links: Record<number, string>) =>
+      listFeatures(parseKeyWords(bytes("<Keywords>" + Object.entries(links).map(([id, children]) =>
+        `<Sketch id="${id}" Name="s${id}" DissectableChildren="${children}"/>`).join("") + "</Keywords>"))!.features, new Set());
+    /** Most features inside one another, outermost included; fails on a cycle. */
+    const levels = (features: ReturnType<typeof list>) => {
+      const byId = new Map(features.map((f) => [f.id, f]));
+      const done = new Map<number, number>();
+      const visit = (id: number, above: ReadonlySet<number>): number => {
+        assert.ok(!above.has(id), `cycle at ${id}`);
+        const known = done.get(id);
+        if (known) return known;
+        const below = new Set(above).add(id);
+        const n = 1 + Math.max(0, ...byId.get(id)!.children.map((c) => visit(c, below)));
+        done.set(id, n);
+        return n;
+      };
+      return Math.max(0, ...features.map((f) => visit(f.id, new Set())));
+    };
+    const chain = (n: number, up = true) =>
+      Object.fromEntries(Array.from({ length: n }, (_, i) => [i + 1, up ? (i + 1 < n ? `${i + 2}` : "") : i ? `${i}` : ""]));
+
+    it("is at most 64 deep", () => {
+      for (const up of [true, false]) {
+        assert.equal(levels(list(chain(64, up))), 64);
+        for (const n of [65, 10_000]) {
+          const features = list(chain(n, up));
+          assert.equal(features.length, n);
+          assert.equal(levels(features), 64);
+          // A link is cut only where it must be.
+          assert.equal(features.reduce((s, f) => s + f.children.length, 0), n - Math.ceil(n / 64));
+        }
+      }
+    });
+
+    it("has no cycles", () => {
+      assert.deepEqual(list({ 1: "1" })[0].children, []);
+      assert.deepEqual(list({ 1: "2", 2: "1" }).map((f) => f.children), [[2], []]);
+      assert.equal(levels(list({ 1: "2,3", 2: "3,4", 3: "1,4", 4: "2,5", 5: "" })), 4);
+      const ring = { ...chain(10_000), 10_000: "1" };
+      assert.equal(levels(list(ring)), 64);
+    });
+
+    it("keeps a feature that two others contain", () => {
+      assert.deepEqual(list({ 1: "3", 2: "3", 3: "" }).map((f) => f.children), [[3], [3], []]);
+    });
+
+    it("stays quick with many links", () => {
+      const start = performance.now();
+      const all = Array.from({ length: 1000 }, (_, i) => i + 1).join();
+      assert.ok(levels(list(Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [i + 1, all])))) <= 64);
+      assert.ok(performance.now() - start < 4000);
+    });
+  });
+
   it("reads configurations, without the material placeholder", () => {
     assert.deepEqual(parseKeyWords(bytes(XML))!.configurations, [
       { id: 0, name: "Default", description: "short" },

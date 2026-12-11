@@ -2,12 +2,11 @@
 // material of the part, and a <configurationslist> that says which configuration uses
 // which ("database|name|id").
 
-import type { SwContainer } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import { materialName } from "./keywords.ts";
 import type { SwMaterial } from "./types.ts";
 import { findAll, parseXml } from "./xml.ts";
 
-const MAX_BYTES = 16 * 1024 * 1024;
 const MAX_ELEMENTS = 100_000;
 
 export interface MaterialTree {
@@ -45,8 +44,7 @@ export const parseMaterialTree = (xml: Uint8Array | string): MaterialTree | unde
 
 export const readMaterialTree = async (c: SwContainer): Promise<MaterialTree | undefined> => {
   const entry = c.entries.find((e) => /(^|\/)MATERIALTREE$/i.test(e.name));
-  if (!entry?.size || entry.size > MAX_BYTES) return;
-  const bytes = await entry.read().catch(() => undefined);
+  const bytes = await readOptionalEntry(entry, STREAM_LIMITS.data);
   return bytes && parseMaterialTree(bytes);
 };
 

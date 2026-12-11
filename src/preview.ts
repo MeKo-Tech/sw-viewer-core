@@ -7,7 +7,7 @@
 // - `Preview`: a Windows DIB, turned into a BMP (the only image in some older files);
 // - `Images/Sheet_<n>`: the first sheet image of a drawing.
 
-import { openSwContainer, type SwContainer } from "./container.ts";
+import { openSwContainer, readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import { previewDibToBmp } from "./drawing.ts";
 
 export interface SwPreviewImage {
@@ -18,10 +18,7 @@ export interface SwPreviewImage {
 const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47];
 const isPng = (b: Uint8Array) => PNG_MAGIC.every((v, i) => b[i] === v);
 
-const read = async (c: SwContainer, name: string) => {
-  const e = c.find(name);
-  return e && e.size > 0 ? e.read().catch(() => undefined) : undefined;
-};
+const read = (c: SwContainer, name: string) => readOptionalEntry(c.find(name), STREAM_LIMITS.image);
 
 /** The embedded preview of an open container. `sheets: false` skips the sheet images,
  *  which the full parse returns separately. */
@@ -40,7 +37,7 @@ export const readContainerPreview = async (
     .filter((x) => x.m && x.e.size > 0)
     .sort((a, b) => Number(a.m![1]) - Number(b.m![1]));
   for (const { e } of sheet) {
-    const image = await e.read().catch(() => undefined);
+    const image = await readOptionalEntry(e, STREAM_LIMITS.image);
     if (image && isPng(image)) return { bytes: image, type: "image/png" };
   }
   return;

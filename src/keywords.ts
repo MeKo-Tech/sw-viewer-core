@@ -13,14 +13,14 @@
 // which configuration was saved last: swXmlContents/Features (parts) and COMPINSTANCETREE
 // (assemblies) mark it with swMostRecentConfiguration="YES".
 
-import type { SwContainer, SwEntry } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import type { SwConfiguration, SwFeature, SwFeatureKind } from "./types.ts";
 import { decodeXmlBytes, findAll, parseXml, readAttributes, textContent } from "./xml.ts";
 
 /** Elements read; a real part has a few hundred. */
 const MAX_ELEMENTS = 100_000;
-/** Larger streams are not read (the samples stay below 50 KB). */
-const MAX_BYTES = 32 * 1024 * 1024;
+/** Features nested in one another at most; the samples nest two deep (hole, sketch). */
+const MAX_NESTING = 64;
 
 const KINDS: ReadonlyMap<string, SwFeatureKind> = new Map([
   ["Extrusion", "extrusion"],
@@ -111,6 +111,38 @@ export const parseKeyWords = (bytes: Uint8Array): KeyWords | undefined => {
 };
 
 /**
+ * The children of each feature, for consumers that walk them recursively: only listed
+ * features, no cycles, and at most `MAX_NESTING` features inside one another. A link that
+ * would break this is left out, which makes its feature one of the outermost.
+ */
+const nestedIds = (features: readonly SwFeature[]): Map<number, number[]> => {
+  const byId = new Map(features.map((f) => [f.id, f]));
+  const out = new Map<number, number[]>();
+  /** Levels from a feature down, itself included; 0 while its children are visited. */
+  const levels = new Map<number, number>();
+  for (const { id: start } of features) {
+    const stack = [start];
+    for (let id = stack.at(-1); id !== undefined; id = stack.at(-1)) {
+      const known = levels.get(id);
+      const all = known ? [] : byId.get(id)!.children;
+      if (known === undefined) {
+        levels.set(id, 0);
+        for (const c of all) if (byId.has(c) && !levels.has(c)) stack.push(c);
+        continue;
+      }
+      stack.pop();
+      if (known > 0) continue;
+      // A child still at 0 contains this feature, one without levels is not listed.
+      const below = (c: number) => levels.get(c) ?? 0;
+      const children = all.filter((c) => below(c) > 0 && below(c) < MAX_NESTING);
+      out.set(id, children);
+      levels.set(id, 1 + children.reduce((n, c) => Math.max(n, below(c)), 0));
+    }
+  }
+  return out;
+};
+
+/**
  * The features to show: without the folders, lights, default planes and the origin every
  * part has. Nothing marks those as such. They are the ones that make no face and have no
  * dimension, and either come before the first sketch or solid feature or are named like
@@ -122,14 +154,8 @@ export const listFeatures = (all: readonly KeyWordsFeature[], faceFeatures: Read
   const listed = all.filter(
     (f) => faceFeatures.has(f.id) || f.dimensions.length > 0 || (f.id >= first && !standard(f) && !f.name.endsWith("___EndTag___"))
   );
-  const ids = new Set(listed.map((f) => f.id));
-  return listed.map(({ id, name, kind, children, dimensions }) => ({
-    id,
-    name,
-    kind,
-    children: children.filter((c) => ids.has(c)),
-    dimensions,
-  }));
+  const children = nestedIds(listed);
+  return listed.map(({ id, name, kind, dimensions }) => ({ id, name, kind, children: children.get(id) ?? [], dimensions }));
 };
 
 /** swID of the configuration marked as most recent. Only looks at the first mark. */
@@ -144,13 +170,11 @@ export const mostRecentConfiguration = (xml: Uint8Array | string): number | unde
   return idOf(attributes.swID);
 };
 
-const read = async (e: SwEntry | undefined) => (e && e.size > 0 && e.size <= MAX_BYTES ? e.read().catch(() => undefined) : undefined);
-
 /** The KeyWords stream, also under another spelling or storage. */
 export const readKeyWords = async (c: SwContainer): Promise<KeyWords | undefined> => {
   for (const e of c.entries) {
     if (!/(^|\/)KeyWords(__ZLB)?$/i.test(e.name)) continue;
-    const bytes = await read(e);
+    const bytes = await readOptionalEntry(e, STREAM_LIMITS.data);
     const parsed = bytes && parseKeyWords(bytes);
     if (parsed) return parsed;
   }
@@ -170,7 +194,7 @@ export const activeConfiguration = async (
   if (configurations.length === 1) return configurations[0].id;
   const known = (id: number | undefined) => id !== undefined && (!configurations.length || configurations.some((x) => x.id === id));
   for (const name of [/(^|\/)swXmlContents\/Features$/i, /(^|\/)swXmlContents\/COMPINSTANCETREE$/i]) {
-    const bytes = await read(c.entries.find((e) => name.test(e.name)));
+    const bytes = await readOptionalEntry(c.entries.find((e) => name.test(e.name)), STREAM_LIMITS.data);
     const id = bytes && mostRecentConfiguration(bytes);
     if (known(id)) return id;
   }

@@ -12,6 +12,7 @@ import {
   containerVersion,
   MAX_ENTRY_SIZE,
   openSwContainer,
+  readOptionalEntry,
   SwContainerError,
 } from "../src/container.ts";
 import { signedVolume } from "../src/displayMesh.ts";
@@ -233,6 +234,41 @@ describe("OLE2 container", () => {
 
   const readZlb = (data: Uint8Array) =>
     openSwContainer(buildOle([{ name: "Contents", children: [{ name: "S__ZLB", data }] }]).bytes).find("Contents/S")!.read();
+
+  it("reads no more than the caller's limit", async () => {
+    const zeros = new Uint8Array(1 << 20);
+    const content = [
+      ["Plain", pattern(5000)],
+      ["OneBlock__ZLB", zlb(zeros)],
+      ["Blocks__ZLB", zlbStream(...Array.from({ length: 64 }, () => zlbBlock(zeros)))],
+      // Without block headers the size shows only while inflating.
+      ["NoHeader__ZLB", deflateSync(zeros)],
+    ] as const;
+    const c = openSwContainer(buildOle(content.map(([name, data]) => ({ name, data }))).bytes);
+    for (const name of ["Plain", "OneBlock", "Blocks", "NoHeader"]) {
+      const e = c.find(name)!;
+      if (name !== "Plain") assert.ok(e.size < 100_000, name);
+      await assert.rejects(e.read(e.size - 1), SwContainerError, name);
+      const limit = name === "Plain" ? 4999 : 100_000;
+      await assert.rejects(e.read(limit), SwContainerError, name);
+      assert.equal(await readOptionalEntry(e, limit), undefined, name);
+      assert.equal((await readOptionalEntry(e, 64 << 20))?.length, name === "Plain" ? 5000 : name === "Blocks" ? 64 << 20 : 1 << 20, name);
+    }
+  });
+
+  it("takes an oversized XML stream for absent", async () => {
+    const xml = text(`<Keywords><Configuration id="0" Name="Default"/><Extrusion id="24" Name="Boss1"/></Keywords>`);
+    const part = (mb: number) => {
+      const spaces = new Uint8Array(1 << 20).fill(32);
+      const data = zlbStream(zlbBlock(xml), ...Array.from({ length: mb }, () => zlbBlock(spaces)), zlbEnd);
+      return buildOle([
+        { name: "Contents", children: [{ name: "Config-0-Partition", data: text("x") }] },
+        { name: "swXmlContents", children: [{ name: "KeyWords__ZLB", data }] },
+      ]).bytes;
+    };
+    assert.equal((await parseSwFile(part(1))).features?.length, 1);
+    assert.equal((await parseSwFile(part(16))).features, undefined);
+  });
 
   it("joins the blocks of a __ZLB stream", async () => {
     const blocks = [pattern(1 << 20), pattern(70_000).reverse(), text("last")];
