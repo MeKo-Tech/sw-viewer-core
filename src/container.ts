@@ -236,7 +236,7 @@ export const openSwContainer = (d: Uint8Array): SwContainer => {
   };
 };
 
-/** File version from the "_MO_VERSION_<n>/..." entry name, e.g. 15000 = SW 2015+. */
+/** File version from the "_MO_VERSION_<n>/..." entry name, e.g. 19000. It is no release year. */
 export const containerVersion = (c: SwContainer): number | undefined => {
   for (const e of c.entries) {
     const m = /_MO_VERSION_(\d+)/.exec(e.name);

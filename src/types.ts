@@ -206,7 +206,7 @@ export type SwDocumentKind = "part" | "assembly" | "drawing" | "unknown";
 
 export interface SwParseResult {
   kind: SwDocumentKind;
-  /** SolidWorks file version, e.g. 15000…19000 for SW 2015+. */
+  /** File version as stamped by SolidWorks, e.g. 15000 in files from 2022, 19000 from 2026. */
   version?: number;
   meshes: SwMesh[];
   /** Embedded PNG thumbnail, the fallback when there is no display mesh. */
