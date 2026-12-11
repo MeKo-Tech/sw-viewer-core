@@ -66,8 +66,12 @@ export interface SwMesh {
   name?: string;
   /** Column-major 4×4 transform (assembly components). */
   matrix?: number[];
-  /** Index range per SolidWorks face, in `indices`, with an optional 0..1 RGB override. */
-  faceRanges?: { start: number; count: number; color?: Rgb }[];
+  /**
+   * Index range per SolidWorks face, in `indices`, with an optional 0..1 RGB override.
+   * `featureId` is the feature that made the face (an `SwFeature.id` of a part file),
+   * `seedFeatureId` the feature a pattern or mirror copied it from.
+   */
+  faceRanges?: { start: number; count: number; color?: Rgb; featureId?: number; seedFeatureId?: number }[];
   /** Id of the `SwComponentNode` this instance belongs to (assemblies and drawings). */
   componentId?: string;
   /** false for components SolidWorks saved as hidden; the viewer starts them invisible. */
@@ -122,6 +126,82 @@ export interface SwSheet {
   image: Uint8Array;
 }
 
+export type SwFeatureKind = "extrusion" | "cut" | "hole" | "sketch" | "other";
+
+/** Feature of a part, as listed in the SolidWorks feature tree. */
+export interface SwFeature {
+  id: number;
+  /** Name as saved (localised by the author's SolidWorks). */
+  name: string;
+  kind: SwFeatureKind;
+  /** Ids of the features it contains, e.g. the sketches of a hole. */
+  children: number[];
+  /** Dimensions as display text, e.g. `{ name: "D1", text: "Ø3.3" }`. */
+  dimensions: { name: string; text: string }[];
+}
+
+export interface SwConfiguration {
+  id: number;
+  name: string;
+  /** true for the configuration the meshes show. */
+  active: boolean;
+  material?: string;
+  description?: string;
+}
+
+export interface SwMaterial {
+  name: string;
+  /** g/cm³. */
+  density?: number;
+}
+
+/** Mass properties SolidWorks saved for the active configuration. */
+export interface SwMassProps {
+  /** mm³. */
+  volume: number;
+  /** mm². */
+  area: number;
+  /** Centre of mass in mm. */
+  centerOfMass: Vec3;
+  /** g; absent without a material. */
+  mass?: number;
+}
+
+/** What can be wrong or worth knowing about a parsed file (texts: `issues.ts`, labels). */
+export type SwIssueCode =
+  | "stale-mesh"
+  | "mesh-missing"
+  | "mesh-missing-preview"
+  | "assembly-mesh-missing"
+  | "assembly-mesh-missing-preview"
+  | "assembly-unreadable"
+  | "assembly-tree-unreadable"
+  | "assembly-tree-unused"
+  | "assembly-tree-transforms"
+  | "assembly-tree-truncated"
+  | "assembly-records-missing"
+  | "assembly-cache-directory"
+  | "assembly-cache-order"
+  | "assembly-geometry-missing"
+  | "drawing-empty"
+  | "drawing-model-unreadable"
+  | "drawing-model-repeated"
+  | "drawing-geometry-missing"
+  | "analysis-skipped"
+  | "analysis-failed";
+
+export type SwIssueParams = Record<string, string | number>;
+
+export interface SwIssue {
+  code: SwIssueCode;
+  severity: "info" | "warning";
+  /** Values for the text, e.g. `{ missing: 2, total: 9 }`. */
+  params?: SwIssueParams;
+}
+
+/** How the viewer draws faces: opaque, see-through, or edges only. */
+export type SwDisplayMode = "shaded" | "xray" | "wireframe";
+
 export type SwDocumentKind = "part" | "assembly" | "drawing" | "unknown";
 
 export interface SwParseResult {
@@ -140,5 +220,16 @@ export interface SwParseResult {
   /** Drawing sheets (`.slddrw`). */
   sheets?: SwSheet[];
   stats?: SwModelStats;
+  /** Features in tree order (part files only). */
+  features?: SwFeature[];
+  configurations?: SwConfiguration[];
+  /** Material of the active configuration. */
+  material?: SwMaterial;
+  /** Saved mass properties; absent when they do not fit the mesh. */
+  massProps?: SwMassProps;
+  /** Larger preview image of a drawing with a single sheet. */
+  previewLarge?: { bytes: Uint8Array; type: string };
+  issues?: SwIssue[];
+  /** The English text of each entry of `issues`. */
   warnings: string[];
 }

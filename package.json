@@ -10,6 +10,7 @@
     "./worker": "./src/worker.ts",
     "./three": "./src/three/index.ts",
     "./react": "./src/react/index.ts",
+    "./labels": "./src/labels/index.ts",
     "./sw-viewer.css": "./src/react/sw-viewer.css"
   },
   "scripts": {

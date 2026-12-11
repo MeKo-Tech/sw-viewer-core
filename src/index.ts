@@ -15,13 +15,23 @@ export {
 } from "./displayMesh.ts";
 export { parseSwFile } from "./parse.ts";
 export { readSwPreview, type SwPreviewImage } from "./preview.ts";
+export { issueText, SW_ISSUE_CODES } from "./issues.ts";
 export type { SwParseReply, SwParseRequest } from "./protocol.ts";
 export type {
   Rgb,
   SwComponentNode,
+  SwConfiguration,
+  SwDisplayMode,
   SwDocumentKind,
   SwEdgeInfo,
   SwFaceInfo,
+  SwFeature,
+  SwFeatureKind,
+  SwIssue,
+  SwIssueCode,
+  SwIssueParams,
+  SwMassProps,
+  SwMaterial,
   SwMesh,
   SwModelStats,
   SwParseResult,

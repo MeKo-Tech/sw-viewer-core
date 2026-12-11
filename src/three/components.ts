@@ -28,6 +28,13 @@ export const componentParents = (nodes: readonly SwComponentNode[] = []): Map<st
   return parents;
 };
 
+/** Ids of the nodes around `id`, its parent first. */
+const ancestors = (id: string, parents: ReadonlyMap<string, string>): string[] => {
+  const out: string[] = [];
+  for (let cur = parents.get(id); cur !== undefined; cur = parents.get(cur)) out.push(cur);
+  return out;
+};
+
 /** `id` and the ids of all its descendants. Unknown ids return just `[id]`. */
 export const componentSubtree = (nodes: readonly SwComponentNode[] = [], id: string): string[] => {
   const node = flattenComponents(nodes).find((n) => n.id === id);
@@ -48,7 +55,11 @@ export const initialHiddenComponents = (result: Pick<SwParseResult, "components"
   return [...hidden];
 };
 
-/** Returns the new hidden list after showing or hiding `id` together with its sub-tree. */
+/**
+ * Returns the new hidden list after showing or hiding `id` together with its sub-tree.
+ * Showing a component inside a hidden sub-assembly also shows the sub-assemblies around
+ * it; everything else in them stays hidden.
+ */
 export const setComponentHidden = (
   nodes: readonly SwComponentNode[] | undefined,
   hidden: readonly string[],
@@ -56,11 +67,49 @@ export const setComponentHidden = (
   visible: boolean,
 ): string[] => {
   const next = new Set(hidden);
+  if (visible) {
+    // Ancestors from the topmost hidden one down hide their other children instead.
+    const byId = new Map(flattenComponents(nodes).map((n) => [n.id, n]));
+    const path = ancestors(id, componentParents(nodes));
+    const top = path.map((a) => next.has(a)).lastIndexOf(true);
+    for (const [i, a] of path.slice(0, top + 1).entries()) {
+      const onPath = i ? path[i - 1] : id;
+      for (const c of byId.get(a)!.children) {
+        if (c.id !== onPath) for (const n of flattenComponents([c])) next.add(n.id);
+      }
+      next.delete(a);
+    }
+  }
   for (const x of componentSubtree(nodes, id)) {
     if (visible) next.delete(x);
     else next.add(x);
   }
   return [...next];
+};
+
+/**
+ * Hidden list that leaves only `ids` (each with its sub-tree) visible. Pass the meshes
+ * to cover parts without a node too (drawings give them an id of their own). Ids that
+ * are unknown or suppressed have nothing to show; when no other is left, nothing is
+ * hidden.
+ */
+export const isolateComponents = (
+  nodes: readonly SwComponentNode[] | undefined,
+  ids: readonly string[],
+  meshes: readonly Pick<SwMesh, "componentId">[] = [],
+): string[] => {
+  const all = flattenComponents(nodes);
+  const known = new Set(all.map((n) => n.id));
+  // Suppressed nodes have no geometry, so they need no hiding either.
+  const candidates = new Set(all.filter((n) => !n.suppressed).map((n) => n.id));
+  for (const m of meshes) if (m.componentId && !known.has(m.componentId)) candidates.add(m.componentId);
+  const parents = componentParents(nodes);
+  const keep = new Set<string>();
+  for (const id of ids) {
+    if (!candidates.has(id)) continue;
+    for (const x of [...componentSubtree(nodes, id), ...ancestors(id, parents)]) keep.add(x);
+  }
+  return keep.size ? [...candidates].filter((id) => !keep.has(id)) : [];
 };
 
 /** true when `id` or one of its ancestors is hidden. */

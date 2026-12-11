@@ -65,6 +65,7 @@ writeFileSync(
         "./worker": entry("worker"),
         "./three": entry("three/index"),
         "./react": entry("react/index"),
+        "./labels": entry("labels/index"),
         "./sw-viewer.css": "./lib/react/sw-viewer.css",
       },
       sideEffects: ["./lib/worker.js", "*.css"],

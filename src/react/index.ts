@@ -7,6 +7,7 @@ export {
   type UseSwParseOptions,
   useSwParse,
 } from "./useSwParse.ts";
+export type { SwViewerAction, SwViewerActionType, SwViewerActionVia } from "./actions.ts";
 export { type SwSidebarMode, SwViewerPanel, type SwViewerPanelProps } from "./SwViewerPanel.tsx";
 export {
   type SwViewerState,
@@ -58,7 +59,7 @@ export {
   type SwViewerPick,
 } from "../three/measureModel.ts";
 export type { SwAxis, SwBox, SwSectionSpec } from "../three/section.ts";
-export { initialHiddenComponents, partColors, setComponentHidden } from "../three/components.ts";
+export { initialHiddenComponents, isolateComponents, partColors, setComponentHidden } from "../three/components.ts";
 export {
   defaultMeasureItemLabels,
   defaultShapeLabels,
@@ -70,4 +71,20 @@ export {
   type SwMeasureUnit,
   type SwShape,
 } from "../geometry/measure.ts";
-export type { SwComponentNode, SwDocumentKind, SwMesh, SwParseResult, SwSheet } from "../types.ts";
+export { issueText, SW_ISSUE_CODES } from "../issues.ts";
+export type {
+  SwComponentNode,
+  SwConfiguration,
+  SwDisplayMode,
+  SwDocumentKind,
+  SwFeature,
+  SwFeatureKind,
+  SwIssue,
+  SwIssueCode,
+  SwIssueParams,
+  SwMassProps,
+  SwMaterial,
+  SwMesh,
+  SwParseResult,
+  SwSheet,
+} from "../types.ts";

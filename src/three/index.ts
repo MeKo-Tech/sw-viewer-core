@@ -13,6 +13,7 @@ export {
   swMeshData,
   triangleFaces,
 } from "./scene.ts";
+export type { SwDisplayMode } from "../types.ts";
 export { createSwViewer, type SwColorMode, type SwViewer, type SwViewerOptions } from "./viewer.ts";
 export {
   clipPlaneOf,
@@ -65,6 +66,7 @@ export {
   flattenComponents,
   initialHiddenComponents,
   isComponentHidden,
+  isolateComponents,
   PART_PALETTE,
   partColors,
   rgbCss,
