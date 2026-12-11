@@ -60,7 +60,7 @@ export interface SwViewerPanelProps {
   sidebar?: boolean | SwSidebarMode;
   /** Side bar open (controlled). */
   sidebarOpen?: boolean;
-  /** Side bar open on load when uncontrolled (default: open as a column, closed as a drawer). */
+  /** Side bar open on load and after `sidebar` changes, when uncontrolled (default: open as a column, closed as a drawer). */
   defaultSidebarOpen?: boolean;
   onSidebarOpenChange?: (open: boolean) => void;
   /** Toolbar button that opens and closes the side bar (default: shown for the drawer only). */
@@ -195,6 +195,12 @@ export function SwViewerPanel({
 
   const mode: SwSidebarMode | null = sidebar === true ? "side" : sidebar === false ? null : sidebar;
   const [ownOpen, setOwnOpen] = useState(defaultSidebarOpen ?? mode !== "drawer");
+  // A tablet that is turned, say: a drawer must not open over the model, nor a column stay shut.
+  const [ownMode, setOwnMode] = useState(mode);
+  if (ownMode !== mode) {
+    setOwnMode(mode);
+    setOwnOpen(defaultSidebarOpen ?? mode !== "drawer");
+  }
   const open = sidebarOpen ?? ownOpen;
   const setOpen = (next: boolean, via: SwViewerActionVia) => {
     setOwnOpen(next);
@@ -298,7 +304,9 @@ export function SwViewerPanel({
   const parsing = parse.status === "parsing";
   const parseError = parse.status === "error" ? parse.error : null;
   // A thumbnail instead of the model: after an error, or when the file has nothing else.
-  const image = (parse.status === "error" ? parse.preview : null) ?? s.preview;
+  const thumbnail = (parse.status === "error" ? parse.preview : null) ?? s.preview;
+  const [brokenThumbnail, setBrokenThumbnail] = useState<unknown>(null);
+  const image = thumbnail === brokenThumbnail ? null : thumbnail;
   const imageUrl = useImageUrl(image);
   const nothing = !image && (!!parseError || (!!result && s.sheet === null && (!s.hasModel || s.failed)));
   const error = parseError ?? (nothing ? s.error : null);
@@ -382,7 +390,7 @@ export function SwViewerPanel({
             preview={false}
           />
           {s.sheetViewProps ? <SwSheetView {...s.sheetViewProps} labels={L.sheets} /> : null}
-          {imageUrl ? <SwZoomImage key={imageUrl} src={imageUrl} alt={name ?? L.previewOnly} labels={L.sheets} onZoom={(direction, via) => report("sheet-zoom", via, direction)} /> : null}
+          {imageUrl ? <SwZoomImage key={imageUrl} src={imageUrl} alt={name ?? L.previewOnly} labels={L.sheets} onZoom={(direction, via) => report("sheet-zoom", via, direction)} onError={() => setBrokenThumbnail(image)} /> : null}
           {nothing ? fallback : null}
           {status ? (
             <div className={cx("sw-status", error && "sw-status-error")} role="status">
