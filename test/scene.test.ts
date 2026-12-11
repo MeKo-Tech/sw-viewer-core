@@ -142,6 +142,25 @@ test("fitDistance shows the whole box and fills the view", () => {
   }
 });
 
+test("fitDistance accounts for the zoom of the camera", () => {
+  const box = new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(), new THREE.Vector3(40, 30, 20));
+  for (const zoom of [0.5, 2, 4]) {
+    const camera = new THREE.PerspectiveCamera(45, 1.5, 0.01, 1e5);
+    camera.zoom = zoom;
+    camera.updateProjectionMatrix();
+    const d = new THREE.Vector3(1, 1, 1).normalize();
+    camera.position.copy(d).multiplyScalar(fitDistance(camera, box, d));
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+    let max = 0;
+    for (let i = 0; i < 8; i++) {
+      const c = new THREE.Vector3(i & 1 ? 20 : -20, i & 2 ? 15 : -15, i & 4 ? 10 : -10).project(camera);
+      max = Math.max(max, Math.abs(c.x), Math.abs(c.y));
+    }
+    assert.ok(max < 1 && max > 0.75, `${max} at zoom ${zoom}`);
+  }
+});
+
 test("fitCamera accepts a box", () => {
   const a = new THREE.PerspectiveCamera();
   const b = new THREE.PerspectiveCamera();

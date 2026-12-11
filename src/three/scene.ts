@@ -222,7 +222,7 @@ const FIT_MARGIN = 1.15;
  * just shows the whole box, also in a narrow view.
  */
 export const fitDistance = (camera: THREE.PerspectiveCamera, box: THREE.Box3, dir: THREE.Vector3): number => {
-  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2) / (camera.zoom || 1);
   const tanH = tanV * (camera.aspect > 0 && Number.isFinite(camera.aspect) ? camera.aspect : 1);
   const right = new THREE.Vector3(0, 1, 0).cross(dir);
   if (right.lengthSq() < 1e-12) right.set(1, 0, 0);
