@@ -8,8 +8,11 @@
  * without a default here are optional; their fallbacks are given where they are used.
  *
  *   --sw-fg, --sw-muted, --sw-bg, --sw-bg-subtle, --sw-border, --sw-border-hover,
- *   --sw-accent, --sw-accent-bg, --sw-dim, --sw-danger, --sw-radius, --sw-font
+ *   --sw-accent, --sw-accent-bg, --sw-dim, --sw-danger, --sw-warn, --sw-shadow, --sw-radius,
+ *   --sw-font
  *   optional: --sw-hover-bg (--sw-bg-subtle), --sw-hover-fg (current colour),
+ *     --sw-selected-bg (--sw-accent-bg), --sw-selected-fg (--sw-fg): selected component,
+ *     --sw-warn-bg (a tint of --sw-warn), --sw-warn-fg (--sw-fg): warnings about the file,
  *     --sw-checkbox-accent (--sw-accent), --sw-checkbox-size (browser default),
  *     --sw-control-size (min. height of buttons, inputs and rows; e.g. 44px for touch),
  *     --sw-overlay-bg, --sw-paper (sheet background, #fff), --sw-sidebar-width (300px),
@@ -27,6 +30,8 @@
   --sw-accent-bg: #dbeafe;
   --sw-dim: #c2410c;
   --sw-danger: #b91c1c;
+  --sw-warn: #d97706;
+  --sw-shadow: rgb(0 0 0 / 0.14);
   --sw-radius: 6px;
   --sw-font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -36,7 +41,8 @@
 .sw-tree,
 .sw-info,
 .sw-measure,
-.sw-sheets {
+.sw-sheets,
+.sw-sheet-view {
   color: var(--sw-fg);
   font: var(--sw-font);
 }
@@ -48,6 +54,23 @@
   height: 100%;
   min-height: 320px;
   background: var(--sw-bg);
+}
+.sw-panel:fullscreen {
+  width: 100%;
+  height: 100%;
+}
+/* For browsers without full screen for elements: an app or the panel sets the attribute. */
+.sw-panel[data-fullscreen]:not(:fullscreen) {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: 1000;
+  width: 100vw !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border-radius: 0;
 }
 .sw-panel-body {
   position: relative;
@@ -89,7 +112,7 @@
   right: 0;
   bottom: 0;
   width: min(var(--sw-sidebar-width, 300px), 85%);
-  box-shadow: -6px 0 20px rgb(0 0 0 / 0.12);
+  box-shadow: -6px 0 20px var(--sw-shadow);
 }
 .sw-sidebar-toggle {
   margin-left: auto;
@@ -101,7 +124,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--sw-overlay-bg, rgb(255 255 255 / 0.6));
+  background: var(--sw-overlay-bg, color-mix(in srgb, var(--sw-bg) 60%, transparent));
 }
 @media (max-width: 720px) {
   .sw-panel-body[data-side] {
@@ -120,7 +143,7 @@
   left: 12px;
   padding: 4px 10px;
   border-radius: var(--sw-radius);
-  background: var(--sw-overlay-bg, rgb(255 255 255 / 0.9));
+  background: var(--sw-overlay-bg, color-mix(in srgb, var(--sw-bg) 90%, transparent));
   border: 1px solid var(--sw-border);
   color: var(--sw-muted);
 }
@@ -130,17 +153,48 @@
 .sw-sheet-view {
   position: absolute;
   inset: 0;
+  overflow: hidden;
   background: var(--sw-bg);
+}
+/* No will-change here: the browser then redraws the image at the zoomed size, sharp. */
+.sw-sheet-canvas {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  padding: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 8px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sw-sheet-canvas[data-zoomed] {
+  cursor: grab;
+}
+.sw-sheet-canvas[data-zoomed]:active {
+  cursor: grabbing;
 }
 .sw-sheet-view img {
   max-width: 100%;
   max-height: 100%;
+  min-width: 0;
   object-fit: contain;
-  box-shadow: 0 1px 6px rgb(0 0 0 / 0.15);
+  background: var(--sw-paper, #fff);
+  box-shadow: 0 1px 6px var(--sw-shadow);
+}
+.sw-zoom {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  translate: -50%;
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--sw-border);
+  border-radius: var(--sw-radius);
+  background: var(--sw-overlay-bg, color-mix(in srgb, var(--sw-bg) 90%, transparent));
 }
 
 /* ---------- toolbar ---------- */
@@ -179,21 +233,30 @@
   min-height: var(--sw-control-size, auto);
   box-sizing: border-box;
 }
-.sw-btn:hover {
+.sw-btn:hover:where(:not([aria-disabled="true"])) {
   border-color: var(--sw-border-hover);
   background: var(--sw-hover-bg, var(--sw-bg-subtle));
   color: var(--sw-hover-fg, currentColor);
 }
-.sw-btn:disabled {
+.sw-btn:disabled,
+.sw-btn[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
 }
 .sw-btn:focus-visible,
 .sw-input:focus-visible,
 .sw-sheet-thumb:focus-visible,
-.sw-tree-row input:focus-visible {
+.sw-field input:focus-visible,
+.sw-props summary:focus-visible,
+.sw-tree-node input:focus-visible {
   outline: 2px solid var(--sw-accent);
   outline-offset: 1px;
+}
+/* Inside their box: what is around them clips. */
+.sw-tree-node:focus-visible,
+.sw-sheet-canvas:focus-visible {
+  outline: 2px solid var(--sw-accent);
+  outline-offset: -2px;
 }
 .sw-btn[aria-pressed="true"],
 .sw-btn[data-active] {
@@ -209,6 +272,36 @@
   padding: 0 6px;
   line-height: 1.3;
   min-width: var(--sw-control-size, auto);
+}
+.sw-btn-icon svg {
+  flex: none;
+}
+.sw-toolbar .sw-btn-icon,
+.sw-zoom .sw-btn-icon {
+  min-width: var(--sw-control-size, 28px);
+  min-height: var(--sw-control-size, 28px);
+}
+@media (pointer: coarse) {
+  .sw-zoom .sw-btn-icon {
+    min-width: var(--sw-control-size, 44px);
+    min-height: var(--sw-control-size, 44px);
+  }
+}
+@media (max-width: 720px) {
+  .sw-toolbar {
+    gap: 4px 8px;
+    padding: 4px 6px;
+  }
+  .sw-group-label {
+    display: none;
+  }
+  /* Buttons wrap one by one: as groups they would fill twice the rows. */
+  .sw-toolbar > .sw-group {
+    display: contents;
+  }
+  .sw-toolbar > .sw-group > .sw-btn {
+    padding-inline: 8px;
+  }
 }
 .sw-menu {
   position: relative;
@@ -228,7 +321,10 @@
   z-index: 20;
   top: calc(100% + 4px);
   left: 0;
-  min-width: 300px;
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(300px, calc(100vw - 16px));
+  max-width: min(420px, calc(100vw - 16px));
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -236,7 +332,7 @@
   background: var(--sw-bg);
   border: 1px solid var(--sw-border);
   border-radius: var(--sw-radius);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 0.12);
+  box-shadow: 0 6px 20px var(--sw-shadow);
 }
 .sw-field {
   display: grid;
@@ -354,6 +450,66 @@
   align-items: center;
 }
 
+.sw-props summary::before {
+  content: "\25B8";
+  width: 14px;
+}
+.sw-props[open] > summary::before {
+  content: "\25BE";
+}
+.sw-props > .sw-btn {
+  margin-top: 4px;
+}
+
+/* what is wrong with the file */
+.sw-issues {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.sw-issue {
+  color: var(--sw-muted);
+  overflow-wrap: anywhere;
+}
+.sw-issue[data-severity="warning"] {
+  display: flex;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--sw-warn);
+  border-left-width: 3px;
+  border-radius: var(--sw-radius);
+  background: var(--sw-warn-bg, color-mix(in srgb, var(--sw-warn) 12%, var(--sw-bg)));
+  color: var(--sw-warn-fg, var(--sw-fg));
+}
+.sw-issue svg {
+  flex: none;
+  color: var(--sw-warn);
+}
+
+/* configurations and features */
+.sw-list {
+  list-style: none;
+  margin: 2px 0 4px;
+  padding: 0;
+}
+.sw-list-item {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  padding: 2px 0;
+  border-bottom: 1px solid var(--sw-border);
+  overflow-wrap: anywhere;
+}
+.sw-list-item[aria-current] {
+  font-weight: 600;
+}
+.sw-feature-dim {
+  color: var(--sw-muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* measurement */
 .sw-primary {
   display: flex;
@@ -396,30 +552,46 @@
 }
 
 /* component tree */
-.sw-tree-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+.sw-tree-search {
+  display: block;
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 3px 6px;
 }
-.sw-tree-list .sw-tree-list {
-  padding-left: 16px;
+.sw-tree-search::placeholder {
+  color: var(--sw-muted);
+  opacity: 1;
 }
-/* Room for the collapse toggles of top-level sub-assemblies. */
-.sw-tree > .sw-tree-list {
-  padding-left: 18px;
+/* Rows outside the visible part are not laid out, so trees with thousands stay fast. */
+.sw-tree-node {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline-start: calc(var(--sw-depth, 0) * 14px);
+  border-radius: 4px;
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto max(22px, var(--sw-control-size, 0px));
+}
+.sw-tree-node[aria-selected="true"] {
+  background: var(--sw-selected-bg, var(--sw-accent-bg));
+  color: var(--sw-selected-fg, var(--sw-fg));
+  box-shadow: inset 3px 0 0 var(--sw-accent);
 }
 .sw-tree-toggle {
-  float: left;
-  width: 16px;
+  flex: none;
+  width: clamp(18px, var(--sw-control-size, 0px), 32px);
   height: max(20px, var(--sw-control-size, 0px));
-  margin: 0 2px 0 -18px;
   padding: 0;
   border: 0;
   background: none;
   color: var(--sw-muted);
   cursor: pointer;
 }
-.sw-tree-toggle::before {
+.sw-tree-toggle[data-empty] {
+  height: auto;
+  cursor: default;
+}
+.sw-tree-toggle:not([data-empty])::before {
   content: "\25B8";
 }
 .sw-tree-toggle[aria-expanded="true"]::before {
@@ -427,7 +599,9 @@
 }
 .sw-tree-toggle:focus-visible {
   outline: 2px solid var(--sw-accent);
+  outline-offset: -2px;
 }
+.sw-tree-check,
 .sw-tree-row {
   display: flex;
   align-items: center;
@@ -436,7 +610,41 @@
   cursor: pointer;
   min-height: var(--sw-control-size, auto);
 }
-.sw-tree-row input[type="checkbox"] {
+.sw-tree-check {
+  flex: none;
+  justify-content: center;
+  min-width: clamp(20px, var(--sw-control-size, 0px), 36px);
+}
+.sw-tree-row {
+  flex: 1;
+  min-width: 0;
+}
+.sw-tree-name {
+  overflow-wrap: anywhere;
+}
+.sw-tree-context > .sw-tree-row {
+  color: var(--sw-muted);
+}
+.sw-tree-node[aria-selected="true"] > .sw-tree-row {
+  color: inherit;
+}
+.sw-tree-isolate {
+  flex: none;
+  background: none;
+  border-color: transparent;
+  transition: opacity 0.1s;
+}
+@media (hover: hover) {
+  .sw-tree-node:not(:hover, :focus-within, [aria-selected="true"]) > .sw-tree-isolate {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sw-tree-isolate {
+    transition: none;
+  }
+}
+.sw-tree-node input[type="checkbox"] {
   accent-color: var(--sw-checkbox-accent, var(--sw-accent));
   width: var(--sw-checkbox-size, auto);
   height: var(--sw-checkbox-size, auto);
@@ -457,7 +665,7 @@
   width: 10px;
   height: 10px;
   border-radius: 2px;
-  border: 1px solid rgb(0 0 0 / 0.2);
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
   flex: none;
 }
 

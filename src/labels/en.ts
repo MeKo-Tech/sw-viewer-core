@@ -103,6 +103,8 @@ export const swLabelsEn: SwViewerPanelLabels = {
       "analysis-failed": (p) => `Faces and edges could not be recognised; measuring is limited: ${p.message}`,
     },
     approxNote: "Values with ≈ come from the display mesh.",
+    exactNote: "Values without ≈ were saved by SolidWorks.",
+    more: (n) => `Show ${num(n)} more`,
     units: { length: "mm", area: "cm²", volume: "cm³", mass: "g", density: "g/cm³" },
   },
   measure: {

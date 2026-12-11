@@ -109,6 +109,8 @@ export const swLabelsEs: SwViewerPanelLabels = {
       "analysis-failed": (p) => `No se pudieron reconocer caras y aristas; la medición es limitada: ${p.message}`,
     },
     approxNote: "Los valores con ≈ proceden de la malla de visualización.",
+    exactNote: "Los valores sin ≈ los guardó SolidWorks.",
+    more: (n) => `Mostrar ${num(n)} más`,
     units: { length: "mm", area: "cm²", volume: "cm³", mass: "g", density: "g/cm³" },
   },
   measure: {
