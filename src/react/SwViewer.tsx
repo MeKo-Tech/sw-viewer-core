@@ -39,6 +39,8 @@ export interface SwViewerProps extends DivAttributes {
   onResult?: (result: SwParseResult) => void;
   /** Parse errors, and WebGL errors when the viewer cannot be created. */
   onError?: (error: Error) => void;
+  /** The viewer cannot be created (no WebGL). Called before `onError` gets the same error. */
+  onFailed?: (error: Error) => void;
   /** Called after the first frame with a new model was drawn, e.g. to hide an overlay. */
   onFirstFrame?: () => void;
   /** The viewer instance after mount (null on unmount), e.g. for `resetView()`. */
@@ -113,6 +115,7 @@ export function SwViewer({
   background = 0xffffff,
   onResult,
   onError,
+  onFailed,
   onFirstFrame,
   onReady,
   viewerOptions,
@@ -147,6 +150,7 @@ export function SwViewer({
   // Callbacks through refs, so inline functions neither retrigger effects nor fire twice.
   const onResultRef = useRef(onResult);
   const onErrorRef = useRef(onError);
+  const onFailedRef = useRef(onFailed);
   const onFirstFrameRef = useRef(onFirstFrame);
   const onReadyRef = useRef(onReady);
   const onMeasureRef = useRef(onMeasure);
@@ -159,6 +163,7 @@ export function SwViewer({
   useEffect(() => {
     onResultRef.current = onResult;
     onErrorRef.current = onError;
+    onFailedRef.current = onFailed;
     onFirstFrameRef.current = onFirstFrame;
     onReadyRef.current = onReady;
     onMeasureRef.current = onMeasure;
@@ -200,7 +205,11 @@ export function SwViewer({
     } catch (err) {
       // No WebGL, or the browser's context limit: report it instead of crashing the tree.
       // Once, also when StrictMode mounts twice.
-      if (!failedRef.current) onErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
+      if (!failedRef.current) {
+        const error = err instanceof Error ? err : new Error(String(err));
+        onFailedRef.current?.(error);
+        onErrorRef.current?.(error);
+      }
       failedRef.current = true;
       return;
     }

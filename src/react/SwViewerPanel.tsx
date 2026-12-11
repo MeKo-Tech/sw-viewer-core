@@ -78,6 +78,10 @@ export interface SwViewerPanelProps {
   shortcuts?: boolean;
   /** Toolbar button for full screen (default true); turn it off where the panel fills the screen anyway. */
   fullscreenButton?: boolean;
+  /** Toolbar buttons for shaded, X-ray and wireframe (default true). Without them, their keys are off too. */
+  displayModeButtons?: boolean;
+  /** Toolbar button that saves an image of the 3D view (default true). */
+  screenshotButton?: boolean;
   /** Takes the image of the screenshot button, instead of downloading it. */
   onScreenshot?: (image: Blob, fileName: string) => void;
   background?: ColorRepresentation;
@@ -159,6 +163,8 @@ export function SwViewerPanel({
   formatValue,
   shortcuts = true,
   fullscreenButton = true,
+  displayModeButtons = true,
+  screenshotButton = true,
   onScreenshot,
   background,
   viewerOptions,
@@ -264,7 +270,8 @@ export function SwViewerPanel({
     if (e.key.startsWith("Arrow") && usesArrowKeys(target)) e.stopPropagation();
     if (!shortcuts || shouldIgnore(target)) return;
     const shortcut = shortcutOf(e.nativeEvent);
-    if (!shortcut || !(shortcut.type === "search" ? focusSearch() : s.runShortcut(shortcut))) return;
+    if (!shortcut || (shortcut.type === "display-mode" && !displayModeButtons)) return;
+    if (!(shortcut.type === "search" ? focusSearch() : s.runShortcut(shortcut))) return;
     e.preventDefault();
     e.stopPropagation();
   };
@@ -325,7 +332,8 @@ export function SwViewerPanel({
         labels={L.toolbar}
         views={views}
         {...s.toolbarProps}
-        onScreenshot={s.modelTools ? saveImage : undefined}
+        onDisplayModeChange={displayModeButtons ? s.toolbarProps.onDisplayModeChange : undefined}
+        onScreenshot={screenshotButton && s.modelTools ? saveImage : undefined}
         fullscreen={fullscreen}
         onFullscreenChange={
           fullscreenButton

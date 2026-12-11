@@ -192,6 +192,10 @@ describe("SwInfoPanel", () => {
     // A density chosen by the app gives another mass than the saved one.
     const rows = rowsOf(html(h(SwInfoPanel, { result: part({ massProps }), density: 8 })));
     assert.equal(rows.get("Mass ≈"), "8.0 g");
+    // It has the saved volume, so nothing comes from the display mesh.
+    const s = html(h(SwInfoPanel, { result: part({ massProps }), density: 8 }));
+    assert.match(s, /mass with ≈ is calculated/);
+    assert.doesNotMatch(s, /display mesh/);
     // Saved values without a material have no mass.
     assert.equal(rowsOf(html(h(SwInfoPanel, { result: part({ massProps: { ...massProps, mass: undefined } }) }))).get("Mass ≈"), "7.9 g");
   });
@@ -215,10 +219,16 @@ describe("SwInfoPanel", () => {
     const s = html(h(SwInfoPanel, { result: part({ features: [feature(2, "Skizze1", [], [{ name: "D1", text: "Ø3.3" }]), feature(1, "Bohrung1", [2])] }) }));
     assert.match(s, /Features<!-- --> \(|Features \(2\)/);
     assert.ok(s.indexOf("Bohrung1") < s.indexOf("Skizze1"));
-    assert.match(s, /padding-inline-start:14px"><span>Skizze1<\/span><span class="sw-feature-dim" title="D1">Ø3.3</);
+    assert.match(s, /padding-inline-start:min\(14px, 50%\)"><span>Skizze1<\/span><span class="sw-feature-dim" title="D1">Ø3.3</);
     const many = html(h(SwInfoPanel, { result: part({ features: Array.from({ length: 320 }, (_, i) => feature(i, `F${i}`)) }) }));
     assert.equal(many.split("sw-list-item").length - 1, 300);
     assert.match(many, />Show 20 more</);
+    const configurations = Array.from({ length: 310 }, (_, i) => ({ id: i, name: `C${i}`, active: i === 0 }));
+    const configs = html(h(SwInfoPanel, { result: part({ configurations }) }));
+    assert.equal(configs.split("sw-list-item").length - 1, 300);
+    assert.match(configs, />Show 10 more</);
+    const properties = Object.fromEntries(Array.from({ length: 301 }, (_, i) => [`P${i}`, "x"]));
+    assert.match(html(h(SwInfoPanel, { result: part({ properties }) })), />Show 1 more</);
     assert.doesNotMatch(html(h(SwInfoPanel, { result: part({ features: [] }) })), /Features/);
   });
 
@@ -226,6 +236,9 @@ describe("SwInfoPanel", () => {
     const s = html(h(SwInfoPanel, { result: part({ properties: { "SW-Folder Name": "C:\\secret", SW_UnitsForce: "3", "Part Number": "4711" } }) }));
     assert.doesNotMatch(s, /secret|SW_Units/);
     assert.match(s, /4711/);
+    const weight = { result: part({ properties: { Weight: "0.26" } }) };
+    assert.doesNotMatch(html(h(SwInfoPanel, weight)), /Weight/);
+    assert.match(html(h(SwInfoPanel, { ...weight, showMass: false })), /Weight/);
     assert.doesNotMatch(html(h(SwInfoPanel, { result: part({ properties: { SW_UnitsForce: "3" } }) })), /Properties/);
   });
 });
@@ -235,6 +248,33 @@ describe("panel helpers", () => {
     const rows = featureRows([feature(1, "a", [2, 99]), feature(2, "b", [1]), feature(3, "c")]);
     assert.deepEqual(rows.map((r) => [r.feature.id, r.depth]), [[3, 0], [1, 0], [2, 1]]);
     assert.deepEqual(featureRows(undefined), []);
+  });
+
+  it("featureRows takes a chain of any length, and stops indenting it", () => {
+    const n = 10_000;
+    const chain = Array.from({ length: n }, (_, i) => feature(i, `F${i}`, [(i + 1) % n]));
+    for (const features of [chain, [...chain.slice(0, -1), feature(n - 1, "last")]]) {
+      const rows = featureRows(features);
+      assert.deepEqual(rows.map((r) => r.feature.id), chain.map((f) => f.id));
+      assert.equal(rows[63].depth, 63);
+      assert.equal(Math.max(...rows.map((r) => r.depth)), 64);
+    }
+    assert.match(html(h(SwInfoPanel, { result: part({ features: chain }) })), />Show 300 more</);
+  });
+
+  it("featureRows keeps the order of nested features", () => {
+    const rows = featureRows([feature(4, "d"), feature(1, "a", [2, 4]), feature(2, "b", [3]), feature(3, "c")]);
+    assert.deepEqual(rows.map((r) => [r.feature.id, r.depth]), [[1, 0], [2, 1], [3, 2], [4, 1]]);
+  });
+
+  it("propertyRows leaves out placeholders, and a mass without a unit when one is shown", () => {
+    for (const value of ["Material <nicht festgelegt>", "Material <not specified>", "Material <sin especificar>", "<not specified>"]) {
+      assert.deepEqual(propertyRows({ Material: value, Werkstoff: value }), [], value);
+    }
+    assert.deepEqual(propertyRows({ Norm: "M6 <A2>" }), [["Norm", "M6 <A2>"]]);
+    const props = { Weight: "3135.91", Gewicht: "3,1 kg" };
+    assert.deepEqual(propertyRows(props), [["Gewicht", "3,1 kg"], ["Weight", "3135.91"]]);
+    assert.deepEqual(propertyRows(props, undefined, true), [["Gewicht", "3,1 kg"]]);
   });
 
   it("propertyRows keeps author, dates and numbers, once each", () => {
@@ -291,6 +331,11 @@ describe("SwSheetView", () => {
     assert.match(tagOf(s, swLabelsDe.sheets.zoomOut), /aria-disabled="true"/);
     assert.match(tagOf(s, swLabelsDe.sheets.zoomReset), /aria-disabled="true"/);
     assert.doesNotMatch(tagOf(s, swLabelsDe.sheets.zoomIn), /disabled/);
+  });
+
+  it("says when the browser cannot show the image", () => {
+    const el = SwSheetView({ sheets: [], urls: ["blob:x"], index: 0, onError: noop });
+    assert.equal(el?.props.onError, noop);
   });
 
   it("renders nothing without a URL", () => {

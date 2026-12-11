@@ -57,12 +57,13 @@ const r = await parseSwInWorker(() => new SwParseWorker(), buffer, { timeoutMs: 
 `timeoutMs` (30 s) counts from the moment the worker starts parsing. `startTimeoutMs`
 (60 s) limits loading the worker. They fail with `SwParseTimeoutError` and
 `SwWorkerStartError`. After a parse timeout, don't touch the file on the main thread.
+The React components have both limits as props.
 
 ## React component
 
-`<SwViewer>` parses in the worker, renders with three.js and falls back to the
-embedded thumbnail. It needs `react` (18+) and `three` (0.160+), which the app
-provides. The root entry stays free of both.
+`<SwViewer>` parses in the worker, renders with three.js and shows the embedded
+thumbnail of a file without a model. It needs `react` (18+) and `three` (0.160+), which
+the app provides. The root entry stays free of both.
 
 ```tsx
 import { SwViewer } from "@meko-tech/sw-viewer-core/react";
@@ -86,10 +87,10 @@ More props:
 - `preview={false}`: render your own thumbnail card instead of the built-in one.
 - Any div attribute, such as `role`, `aria-label` or `data-testid`, goes to the container.
 
-If the viewer cannot get a WebGL context, `onError` receives the error and the
-tree keeps rendering. After that, or after a parse error other than a timeout, the
-embedded thumbnail takes the model's place if there is one. On unmount, the component
-releases its WebGL context right away.
+If the viewer cannot get a WebGL context, `onFailed` and `onError` receive the error and
+the tree keeps rendering. `onError` also receives parse errors. In both cases only
+`<SwViewerPanel>` shows the thumbnail instead of the model; `<SwViewer>` does not. On
+unmount, the component releases its WebGL context right away.
 
 Pass `result` instead of `source` when you have already parsed the file. Use
 `useSwParse(source, createWorker)` for the parse state without the viewer.
@@ -127,7 +128,15 @@ More props:
 - `loadingOverlay`: shown while there is no result and until the first frame of
   a model (not for sheet-only drawings, not after a failure). `children` render
   inside the model area at all times (it is a positioned box).
-- `shortcuts={false}`: no keyboard shortcuts.
+- `fallback`: shown over the model area when there is nothing to show, not even a
+  thumbnail, e.g. a download button. The panel shows the thumbnail when the file has no
+  model, WebGL fails or parsing does (but not after a parse timeout).
+- `displayModeButtons={false}`, `screenshotButton={false}`, `fullscreenButton={false}`:
+  leave these buttons out of the toolbar. Without the display mode buttons, X and W do
+  nothing either.
+- `onScreenshot(image, fileName)`: takes the PNG of the screenshot button, which is
+  downloaded otherwise.
+- `shortcuts={false}`: no keyboard shortcuts. Escape still works.
 - `onAction(action)`: what users do, for usage analytics: `{ type, value?, via }`, e.g.
   `{ type: "display-mode", value: "xray", via: "toolbar" }`. `value` is never a name, an
   id or typed text.
@@ -135,14 +144,15 @@ More props:
   SolidWorks saves the author's local path (`C:\Users\…`).
 - `defaultDensity`/`onDensityChange` (g/cm³; the default is for files without a material),
   `formatDimension`/`formatValue`, `background`, `viewerOptions`, `onResult`, `onError`, `onReady`, `onFirstFrame`,
-  `onMeasure`.
+  `onMeasure`, `timeoutMs`, `startTimeoutMs`.
 
 While a drawing sheet is shown, the 3D tools (edges, colour by part, measure,
 section, views) leave the toolbar. The sheet zooms with wheel, pinch, double tap and
 buttons.
 
 A click on a component's name in the tree selects it; so does a click on it in the
-model while measuring is off.
+model while measuring is off. Isolating a component leaves what SolidWorks saved hidden
+inside it hidden; "show all" shows everything.
 
 ### Keyboard
 
@@ -157,10 +167,13 @@ Shortcuts work while the focus is inside the panel, but not in an input:
 | 1–7 | front, back, left, right, top, bottom, isometric |
 | / | search the tree |
 
-Escape cancels the first thing open in the viewer (section menu, section pick, drawer,
-measurement, selection) and calls `preventDefault()`. With nothing open, the key goes
-to the host, so a surrounding dialog closes. The panel listens on `window` in the capture
-phase to come first; a dialog of your own should ignore events with `defaultPrevented`.
+Escape cancels the first thing open in the viewer (full screen, section menu, section
+pick, drawer, measurement, selection), and nobody else gets the key. With nothing open,
+it goes to the host, so a surrounding dialog closes. This works while the focus is in the
+panel, and after a press in the panel also while the focus is on the page's body or on a
+dialog around the panel. The panel listens on `window` in the capture phase to come first.
+In a search field with text, Escape empties it and the event is `defaultPrevented`; a
+dialog of your own should ignore such events.
 
 Arrow keys pressed in an input don't leave it, so a dialog that pages on them stays put.
 
@@ -192,13 +205,13 @@ toolbar handler is unset while it does not apply (no model, or a sheet is shown)
 section props are null when the file has nothing for them:
 
 ```tsx
-const s = useSwViewerState(result, { defaultMeasureMode: null, locale, onFirstFrame });
+const s = useSwViewerState(result, { defaultMeasureMode: null, locale, onFirstFrame, onError });
 
 <SwToolbar {...s.toolbarProps} labels={labels.toolbar} views={[]}>
   <MyPanelToggle />
 </SwToolbar>
 <div className="relative flex-1">
-  <SwViewer {...s.viewerProps} viewCube={s.hasModel} viewCubeLabels={labels.viewCube} onError={onError} className="size-full" />
+  <SwViewer viewCube={s.hasModel} viewCubeLabels={labels.viewCube} className="size-full" {...s.viewerProps} />
   {s.sheetViewProps && <SwSheetView {...s.sheetViewProps} labels={labels.sheets} />}
   {!s.ready && !s.failed && <Spinner />}
 </div>
@@ -209,6 +222,9 @@ const s = useSwViewerState(result, { defaultMeasureMode: null, locale, onFirstFr
   {result && <SwInfoPanel result={result} locale={locale} labels={labels.info} />}
 </aside>
 ```
+
+Pass `onError`, `onReady`, `onFirstFrame` and `onMeasure` to the hook, as above. On
+`<SwViewer>` they would replace the hook's own handlers.
 
 The state is also there as plain fields (`edges`, `setEdges`, `displayMode`,
 `setDisplayMode`, `section`, `pickSection`, `hidden`, `setHidden`, `isolate(id)`,
@@ -228,7 +244,7 @@ controlled components:
 | `SwComponentTree` | `components`, `hidden`, `onHiddenChange`: checkbox per node (sub-trees toggle together), colour swatch per part file, suppressed nodes disabled; sub-assemblies collapse, and start collapsed above `collapseAbove` nodes (default 200); `showPaths` for path tooltips; optional `selected`/`onSelect` (a press on the name then selects), `onIsolate`, `search`/`onSearchChange` |
 | `SwInfoPanel` | `result`, `fileName`, `density`/`defaultDensity`/`onDensityChange`, `locale` (also for the density field). Shows the mass properties SolidWorks saved, else values from the mesh; leaves out technical `SW-*` properties |
 | `SwSheets` | `sheets`, `selected` (index, null = 3D model), `onSelect`; `useSheetUrls(sheets)` gives object URLs for a large view |
-| `SwSheetView` | `sheets`, `urls`, `index`: the sheet image filling its positioned parent, with zoom and pan; `SwZoomImage` does the same for any image |
+| `SwSheetView` | `sheets`, `urls`, `index`, `onError` (the image cannot be shown): the sheet image filling its positioned parent, with zoom and pan; `SwZoomImage` does the same for any image |
 | `SwMeasurePanel` | `measurement`, `pins`, `onPin`, `onRemovePin`, `onClear`, `mode`, `components`, `features` (to name the feature of a picked face) |
 
 `SwViewer` positions its container only when it computes to `position: static`
@@ -381,12 +397,12 @@ can install with `bun add file:<path>` to try out changes before a release.
 - Code that changes `viewer.scene` (or camera, controls, renderer) must call
   `viewer.requestRender()`. The viewer no longer draws all the time.
 - Show `issues` instead of `warnings`. `warnings` still works.
-- A worker or host of your own (not `/worker` with `parseSwInWorker`): the worker now
-  posts `{ type: "parsing" }` before the result. Hosts must ignore it or start their
-  timeout there.
+- A worker of your own behind `parseSwInWorker` (not `/worker`) must post
+  `{ type: "parsing" }` when it starts. Without it, a file that takes longer than 60 s
+  (`startTimeoutMs`) fails with `SwWorkerStartError`.
 - The panel listens for shortcuts and Escape (see "Keyboard"). Pass `shortcuts={false}`
-  if the app uses the same keys. A press on a name in its tree selects the component; the
-  checkbox shows and hides it.
+  if the app uses the same keys; Escape stays. A press on a name in its tree selects the
+  component; the checkbox shows and hides it.
 - File colours are no longer washed out, so models look different.
 - Fitting the view ignores hidden components.
 

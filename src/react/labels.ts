@@ -100,6 +100,8 @@ export interface SwInfoPanelLabels {
   issues: Record<SwIssueCode, (params: SwIssueParams) => string>;
   /** Footnote on approximate values. */
   approxNote: string;
+  /** Footnote on a mass calculated from the volume SolidWorks saved. */
+  massNote: string;
   /** Footnote on the mass properties SolidWorks saved. */
   exactNote: string;
   /** Button that shows the rest of a long list. */

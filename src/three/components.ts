@@ -88,9 +88,24 @@ export const setComponentHidden = (
 };
 
 /**
- * Hidden list that leaves only `ids` (each with its sub-tree) visible. Pass the meshes
- * to cover parts without a node too (drawings give them an id of their own). Ids that
- * are unknown or suppressed have nothing to show; when no other is left, nothing is
+ * `node` and what is inside it, without the sub-trees saved as hidden. All of it when
+ * `node` is saved as hidden itself: what is in it is then marked hidden too.
+ */
+const flattenVisible = (node: SwComponentNode): SwComponentNode[] => {
+  const out: SwComponentNode[] = [];
+  const walk = (n: SwComponentNode) => {
+    out.push(n);
+    for (const c of n.children) if (node.hidden || !c.hidden) walk(c);
+  };
+  walk(node);
+  return out;
+};
+
+/**
+ * Hidden list that leaves only `ids` (each with its sub-tree) visible. What SolidWorks
+ * saved as hidden inside one of them stays hidden, unless nothing else is in it. Pass the
+ * meshes to cover parts without a node too (drawings give them an id of their own). Ids
+ * that are unknown or suppressed have nothing to show; when no other is left, nothing is
  * hidden.
  */
 export const isolateComponents = (
@@ -99,15 +114,21 @@ export const isolateComponents = (
   meshes: readonly Pick<SwMesh, "componentId">[] = [],
 ): string[] => {
   const all = flattenComponents(nodes);
-  const known = new Set(all.map((n) => n.id));
+  const byId = new Map(all.map((n) => [n.id, n]));
   // Suppressed nodes have no geometry, so they need no hiding either.
   const candidates = new Set(all.filter((n) => !n.suppressed).map((n) => n.id));
-  for (const m of meshes) if (m.componentId && !known.has(m.componentId)) candidates.add(m.componentId);
+  for (const m of meshes) if (m.componentId && !byId.has(m.componentId)) candidates.add(m.componentId);
   const parents = componentParents(nodes);
   const keep = new Set<string>();
   for (const id of ids) {
     if (!candidates.has(id)) continue;
-    for (const x of [...componentSubtree(nodes, id), ...ancestors(id, parents)]) keep.add(x);
+    for (const x of ancestors(id, parents)) keep.add(x);
+    const node = byId.get(id);
+    const inside = node ? flattenComponents([node]) : [];
+    const visible = node ? flattenVisible(node) : [];
+    const shown = visible.some((n) => n.kind === "part" && !n.suppressed) ? visible : inside;
+    keep.add(id);
+    for (const n of shown) keep.add(n.id);
   }
   return keep.size ? [...candidates].filter((id) => !keep.has(id)) : [];
 };

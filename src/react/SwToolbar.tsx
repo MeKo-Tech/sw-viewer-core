@@ -9,7 +9,7 @@ import type { SwStandardView } from "../three/viewCube.ts";
 import type { SwColorMode } from "../three/viewer.ts";
 import type { SwDisplayMode } from "../types.ts";
 import { cx, sliderStep, stopArrowKeys } from "./helpers.ts";
-import { FitSelectionIcon, FullscreenIcon, IsolateIcon, ScreenshotIcon, ShadedIcon, ShowAllIcon, WireframeIcon, XrayIcon } from "./icons.tsx";
+import { FitIcon, FitSelectionIcon, FullscreenIcon, IsolateIcon, ScreenshotIcon, ShadedIcon, ShowAllIcon, WireframeIcon, XrayIcon } from "./icons.tsx";
 import { type DeepPartial, defaultToolbarLabels, mergeLabels, type SwToolbarLabels } from "./labels.ts";
 
 const AXES: SwAxis[] = ["x", "y", "z"];
@@ -227,9 +227,9 @@ export function SwToolbar({
       {onResetView || onView || onFitSelection ? (
         <div className="sw-group" role="group" aria-label={L.views}>
           {onResetView ? (
-            <button type="button" className="sw-btn" onClick={onResetView}>
-              {L.resetView}
-            </button>
+            <IconButton label={L.resetView} onClick={onResetView}>
+              <FitIcon />
+            </IconButton>
           ) : null}
           {onFitSelection ? (
             <IconButton label={L.fitSelection} disabled={!hasSelection} onClick={onFitSelection}>

@@ -42,7 +42,10 @@ export interface UseSwViewerStateOptions {
   onAction?: (action: SwViewerAction) => void;
 }
 
-/** Props for `<SwViewer>`; add your own (`viewCube`, `background`, …). */
+/**
+ * Props for `<SwViewer>`; add your own (`viewCube`, `background`, …). Handlers such as
+ * `onError` go into the hook's options: next to these props they would replace the hook's.
+ */
 export type SwViewerStateViewerProps = Required<
   Pick<
     SwViewerProps,
@@ -59,6 +62,7 @@ export type SwViewerStateViewerProps = Required<
     | "onPinsChange"
     | "onReady"
     | "onFirstFrame"
+    | "onFailed"
     | "onError"
   >
 > & { result: SwParseResult | null };
@@ -107,6 +111,8 @@ export interface SwViewerStateSheetViewProps {
   urls: readonly string[];
   index: number;
   onZoom: NonNullable<SwSheetViewProps["onZoom"]>;
+  /** Set while there is another image to fall back to. */
+  onError?: SwSheetViewProps["onError"];
 }
 
 export interface SwViewerState {
@@ -200,6 +206,8 @@ interface ModelState {
   measurement: SwMeasurement | null;
   pins: SwPinnedMeasurement[];
   sheet: number | null;
+  /** The browser cannot show `previewLarge`. */
+  largeFailed: boolean;
   frame: boolean;
 }
 
@@ -215,6 +223,7 @@ const modelState = (result: SwParseResult | null): ModelState => ({
   pins: [],
   // A drawing without a 3D model opens on its first sheet.
   sheet: result && !result.meshes.length && result.sheets?.length ? 0 : null,
+  largeFailed: false,
   frame: false,
 });
 
@@ -294,7 +303,7 @@ export function useSwViewerState(result: SwParseResult | null, options: UseSwVie
 
   const sheets = result?.sheets;
   const sheetUrls = useSheetUrls(sheets);
-  const large = useMemo(() => largeSheet(result), [result]);
+  const large = useMemo(() => (model.largeFailed ? null : largeSheet(result)), [result, model.largeFailed]);
   const largeUrl = useImageUrl(large);
   const preview = useMemo(() => fallbackPreview(result, failed), [result, failed]);
   const hasModel = !!result?.meshes.length;
@@ -432,6 +441,8 @@ export function useSwViewerState(result: SwParseResult | null, options: UseSwVie
       patch(result, { frame: true });
       latestRef.current.options.onFirstFrame?.();
     },
+    // Apart from `onError`, so that `failed` is right even where an app replaces that.
+    onFailed: setError,
     onError: (e) => {
       setError(e);
       latestRef.current.options.onError?.(e);
@@ -540,6 +551,7 @@ export function useSwViewerState(result: SwParseResult | null, options: UseSwVie
             urls: large ? (largeUrl ? [largeUrl] : []) : sheetUrls,
             index: sheet,
             onZoom: (direction, via) => report("sheet-zoom", via, direction),
+            onError: large ? () => patch(result, { largeFailed: true }) : undefined,
           }
         : null,
     treeProps:
