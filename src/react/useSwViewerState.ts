@@ -13,6 +13,7 @@ import { formatDimension as formatDimensionDefault, type SwMeasureMode, type SwM
 import type { SwBox, SwSectionSpec } from "../three/section.ts";
 import type { SwColorMode, SwViewer as SwViewerInstance } from "../three/viewer.ts";
 import type { SwDisplayMode, SwParseResult, SwSheet } from "../types.ts";
+import { viewerPreview } from "./helpers.ts";
 import type { SwViewerAction, SwViewerActionType, SwViewerActionVia } from "./actions.ts";
 import type { SwComponentTreeProps } from "./SwComponentTree.tsx";
 import type { SwShortcut } from "./shortcuts.ts";
@@ -251,10 +252,8 @@ export const largeSheet = (result: SwParseResult | null): { bytes: Uint8Array; t
 };
 
 /** The embedded thumbnail of a result that has nothing better to show. */
-export const fallbackPreview = (result: SwParseResult | null, failed: boolean): SwPreviewImage | null => {
-  if (!result?.preview?.length || result.sheets?.length || (result.meshes.length && !failed)) return null;
-  return { bytes: result.preview, type: (result.previewType ?? "image/png") as SwPreviewImage["type"] };
-};
+export const fallbackPreview = (result: SwParseResult | null, failed: boolean): SwPreviewImage | null =>
+  result?.sheets?.length ? null : viewerPreview(result, failed);
 
 /**
  * Viewer state for a result, with props for the building blocks. Per-model state

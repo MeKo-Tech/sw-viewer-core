@@ -1,8 +1,8 @@
 // React wrapper around createSwViewer: parses a source in a worker (or takes an
 // already parsed result), shows its meshes, and falls back to the embedded
-// thumbnail when the file has no display mesh.
+// thumbnail when there is no model to show: no display mesh, no WebGL, or a parse error.
 
-import { type CSSProperties, type HTMLAttributes, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type CSSProperties, type HTMLAttributes, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ColorRepresentation } from "three";
 import type { SwMeasureItem } from "../geometry/measure.ts";
 import type { SwPinnedMeasurement } from "../three/measure.ts";
@@ -16,7 +16,8 @@ import {
   type SwViewerOptions,
 } from "../three/viewer.ts";
 import type { SwDisplayMode, SwParseResult } from "../types.ts";
-import { idSetKey, sectionKey } from "./helpers.ts";
+import { idSetKey, sectionKey, viewerPreview } from "./helpers.ts";
+import { useImageUrl } from "./useImageUrl.ts";
 import { type SwSource, useSwParse } from "./useSwParse.ts";
 
 /** Viewer setup, read once on mount. */
@@ -47,7 +48,7 @@ export interface SwViewerProps extends DivAttributes {
   onReady?: (viewer: SwViewerInstance | null) => void;
   /** Pixel ratio and lighting; changes after mount are ignored. */
   viewerOptions?: SwViewerSetup;
-  /** Show the embedded thumbnail when there is no mesh (default true). */
+  /** Show the embedded thumbnail when there is no mesh, no WebGL or a parse error (default true). */
   preview?: boolean;
   /** Show the model edges (default true). */
   edges?: boolean;
@@ -187,6 +188,7 @@ export function SwViewer({
   const viewerRef = useRef<SwViewerInstance | null>(null);
   const setupRef = useRef(viewerOptions);
   const failedRef = useRef(false);
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
@@ -211,9 +213,11 @@ export function SwViewer({
         onErrorRef.current?.(error);
       }
       failedRef.current = true;
+      setFailed(true);
       return;
     }
     failedRef.current = false;
+    setFailed(false);
     viewerRef.current = viewer;
     onReadyRef.current?.(viewer);
     return () => {
@@ -276,19 +280,13 @@ export function SwViewer({
     viewerRef.current?.setBackground(background);
   }, [background]);
 
-  // Thumbnail fallback for results without display meshes.
-  const previewBytes = preview && effective && !effective.meshes.length ? effective.preview : undefined;
-  const previewType = effective?.previewType ?? "image/png";
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  useEffect(() => {
-    if (!previewBytes?.length) {
-      setPreviewUrl(null);
-      return;
-    }
-    const url = URL.createObjectURL(new Blob([previewBytes as Uint8Array<ArrayBuffer>], { type: previewType }));
-    setPreviewUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [previewBytes, previewType]);
+  // The embedded thumbnail in place of a model that is missing or cannot be drawn.
+  const parsePreview = !result && parse.status === "error" ? parse.preview : undefined;
+  const image = useMemo(
+    () => (preview ? viewerPreview(effective, failed, parsePreview) : null),
+    [preview, effective, failed, parsePreview],
+  );
+  const imageUrl = useImageUrl(image);
 
   // The canvas and overlays fill the container, so it must be positioned. Only a
   // container the app left static is made relative; its own position (inline or from a
@@ -311,7 +309,7 @@ export function SwViewer({
   return (
     <div {...divProps} ref={rootRef} className={className} style={style}>
       <div ref={canvasHostRef} style={fillStyle} />
-      {previewUrl && previewBytes ? <img src={previewUrl} alt="" style={previewStyle} /> : null}
+      {imageUrl ? <img src={imageUrl} alt="" style={previewStyle} /> : null}
       {children}
     </div>
   );

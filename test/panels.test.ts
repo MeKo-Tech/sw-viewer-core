@@ -7,7 +7,7 @@ import { describe, it } from "node:test";
 import { createElement as h } from "react";
 import { renderToStaticMarkup as html } from "react-dom/server";
 import { analyzeResult } from "../src/geometry/index.ts";
-import { featureRows, foldText, formatDateValue, propertyRows, treeRows } from "../src/react/helpers.ts";
+import { featureRows, foldText, formatDateValue, propertyRows, treeRows, viewerPreview } from "../src/react/helpers.ts";
 import { computeMeasurement, type SwViewerPick } from "../src/three/measureModel.ts";
 import { swLabelsDe } from "../src/labels/index.ts";
 import type { SwComponentNode, SwFeature, SwIssue, SwParseResult } from "../src/types.ts";
@@ -340,5 +340,30 @@ describe("SwSheetView", () => {
 
   it("renders nothing without a URL", () => {
     assert.equal(html(h(SwSheetView, { sheets: [], urls: [], index: 0 })), "");
+  });
+});
+
+describe("viewerPreview", () => {
+  const bytes = new Uint8Array([1]);
+  const empty = { kind: "part", meshes: [], warnings: [], preview: bytes } as SwParseResult;
+  const withMesh = { ...empty, meshes: [{ positions: new Float32Array(9), indices: new Uint32Array(3) }] } as SwParseResult;
+
+  it("is the thumbnail of a file without a model", () => {
+    assert.deepEqual(viewerPreview(empty, false), { bytes, type: "image/png" });
+    assert.deepEqual(viewerPreview({ ...empty, previewType: "image/bmp" }, false), { bytes, type: "image/bmp" });
+    assert.equal(viewerPreview(withMesh, false), null);
+    assert.equal(viewerPreview({ ...empty, preview: undefined }, false), null);
+    assert.equal(viewerPreview(null, false), null);
+  });
+
+  it("stands in for a model that cannot be drawn", () => {
+    assert.deepEqual(viewerPreview(withMesh, true), { bytes, type: "image/png" });
+    assert.equal(viewerPreview({ ...withMesh, preview: undefined }, true), null);
+  });
+
+  it("stands in for a file that failed to parse", () => {
+    const image = { bytes, type: "image/bmp" as const };
+    assert.equal(viewerPreview(null, false, image), image);
+    assert.equal(viewerPreview(null, true, image), image);
   });
 });

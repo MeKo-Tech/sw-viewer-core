@@ -1,7 +1,8 @@
 // Pure helpers behind the React building blocks (no React, testable in Node).
 
 import { flattenComponents } from "../three/components.ts";
-import type { SwComponentNode, SwFaceInfo, SwFeature, SwMesh, SwModelStats } from "../types.ts";
+import type { SwPreviewImage } from "../preview.ts";
+import type { SwComponentNode, SwFaceInfo, SwFeature, SwMesh, SwModelStats, SwParseResult } from "../types.ts";
 
 /** Model extent along x, y and z in mm. */
 export const modelSize = (stats: Pick<SwModelStats, "bboxMin" | "bboxMax">): [number, number, number] => [
@@ -187,3 +188,18 @@ export const idSetKey = (ids: readonly string[] | undefined) => (ids ? JSON.stri
 
 /** Joins class names, skipping falsy ones. */
 export const cx = (...names: (string | false | null | undefined)[]) => names.filter(Boolean).join(" ");
+
+/**
+ * What `<SwViewer>` shows in place of the model: the thumbnail of a file without one, of
+ * a model that cannot be drawn (`failed`: no WebGL), or of a file that failed to parse
+ * (`parsePreview`).
+ */
+export const viewerPreview = (
+  result: SwParseResult | null,
+  failed: boolean,
+  parsePreview?: SwPreviewImage
+): SwPreviewImage | null => {
+  if (!result) return parsePreview ?? null;
+  if (!result.preview?.length || (result.meshes.length && !failed)) return null;
+  return { bytes: result.preview, type: (result.previewType ?? "image/png") as SwPreviewImage["type"] };
+};

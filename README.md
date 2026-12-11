@@ -88,8 +88,8 @@ More props:
 - Any div attribute, such as `role`, `aria-label` or `data-testid`, goes to the container.
 
 If the viewer cannot get a WebGL context, `onFailed` and `onError` receive the error and
-the tree keeps rendering. `onError` also receives parse errors. In both cases only
-`<SwViewerPanel>` shows the thumbnail instead of the model; `<SwViewer>` does not. On
+the tree keeps rendering. `onError` also receives parse errors. In both cases the
+embedded thumbnail is shown instead of the model, if the file has one that can be read. On
 unmount, the component releases its WebGL context right away.
 
 Pass `result` instead of `source` when you have already parsed the file. Use
