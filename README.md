@@ -308,7 +308,7 @@ the orientation cube:
 | Variable | Use |
 | --- | --- |
 | `--sw-fg`, `--sw-muted`, `--sw-bg`, `--sw-bg-subtle`, `--sw-border` | text, secondary text, backgrounds, borders |
-| `--sw-accent`, `--sw-accent-bg` | pressed buttons, focus, sliders, selected sheet |
+| `--sw-accent`, `--sw-accent-bg`, `--sw-accent-fg` | pressed buttons (fg: their text, default `--sw-accent`), focus, sliders, selected sheet |
 | `--sw-border-hover`, `--sw-hover-bg`, `--sw-hover-fg` | button hover (bg defaults to `--sw-bg-subtle`) |
 | `--sw-checkbox-accent`, `--sw-checkbox-size` | tree checkboxes (accent defaults to `--sw-accent`) |
 | `--sw-control-size` | minimum height of controls and rows (e.g. `44px` for touch) |

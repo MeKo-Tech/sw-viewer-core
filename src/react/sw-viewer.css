@@ -263,7 +263,7 @@
 .sw-btn[data-active] {
   background: var(--sw-accent-bg);
   border-color: var(--sw-accent);
-  color: var(--sw-accent);
+  color: var(--sw-accent-fg, var(--sw-accent));
 }
 .sw-btn-small {
   padding: 1px 8px;
