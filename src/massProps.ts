@@ -2,11 +2,19 @@
 // SW-MassProp-Config-<n>: 14 comma-separated numbers in SI units. Centre of mass x, y, z
 // (m), volume (m³), area (m²), mass (kg), six moments of inertia and two more values.
 // They can be left over from an earlier state or rounded to nothing ("0.00"), so they
-// count only where they fit the display mesh.
+// count only where volume, area and centre of mass all fit the display mesh.
 
-import type { SwMassProps, SwModelStats, Vec3 } from "./types.ts";
+import { distance } from "./geometry/linalg.ts";
+import type { SwMassProps, SwModelStats } from "./types.ts";
 
-const VOLUME_TOLERANCE = 0.02;
+// How far the mesh may be off, since its facets cut curved faces short. In brackets: the
+// most in the samples whose values are known to be current.
+/** Of the mesh's volume (0.98 %). */
+const VOLUME_TOLERANCE = 0.0125;
+/** Of the mesh's area (0.42 %). */
+const AREA_TOLERANCE = 0.015;
+/** Of the bounding box's diagonal (0.085 %). */
+const CENTER_TOLERANCE = 0.0025;
 /** What SolidWorks assumes (kg/m³) as long as no material is set. */
 const DEFAULT_DENSITY = 1000;
 
@@ -28,12 +36,6 @@ export const parseMassProps = (value: string): SwMassProps | undefined => {
   };
 };
 
-const inside = (p: Vec3, stats: SwModelStats) => {
-  // The box comes from facets, which cut curved faces a little short.
-  const slack = 1e-3 + 1e-3 * Math.max(...stats.bboxMax.map((x, k) => x - stats.bboxMin[k]));
-  return p.every((x, k) => x >= stats.bboxMin[k] - slack && x <= stats.bboxMax[k] + slack);
-};
-
 /** The saved mass properties of a configuration, if they fit the (fresh) display mesh. */
 export const massPropsOf = (
   properties: Readonly<Record<string, string>> | undefined,
@@ -43,6 +45,10 @@ export const massPropsOf = (
   const name = `SW-MassProp-Config-${configuration}`;
   if (!properties || configuration === undefined || !stats || !Object.hasOwn(properties, name)) return;
   const props = parseMassProps(properties[name]);
-  if (!props || Math.abs(props.volume - stats.volume) > VOLUME_TOLERANCE * stats.volume) return;
-  return inside(props.centerOfMass, stats) ? props : undefined;
+  if (!props || !stats.centroid) return;
+  const fits =
+    Math.abs(props.volume - stats.volume) <= VOLUME_TOLERANCE * stats.volume &&
+    Math.abs(props.area - stats.area) <= AREA_TOLERANCE * stats.area &&
+    distance(props.centerOfMass, stats.centroid) <= CENTER_TOLERANCE * distance(stats.bboxMin, stats.bboxMax);
+  return fits ? props : undefined;
 };

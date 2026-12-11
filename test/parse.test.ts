@@ -44,7 +44,7 @@ describe("a synthetic part", () => {
     "Contents/Config-0-Partition": "x",
     "Contents/DisplayLists": new Uint8Array(Buffer.concat([
       faceRecord(square(0), "moEndFaceSurfIdRep_c,24,0,0, \n"),
-      faceRecord([...square(0.01).slice(1), [0, 0, 0.01]]),
+      faceRecord([1, 3, 0, 2].map((i) => square(0.01)[i])),
       faceRecord(square(0.01), "moMirPatternSurfIdRep_c,37,<moEndFaceSurfIdRep_c,24,0,0>, \n"),
     ])),
     "ThirdPtyStore/VisualStates": new Uint8Array(Buffer.concat([
@@ -104,6 +104,23 @@ describe("a synthetic part", () => {
       const broken = await parseSwFile(file);
       assert.deepEqual(broken.meshes[0]?.positions, full.meshes[0].positions, name);
     }
+  });
+});
+
+describe("oversized streams", () => {
+  const part = (kb: number) => swFile({
+    "Contents/Config-0-Partition": "x",
+    "swXmlContents/KeyWords": `<Keywords><Configuration id="0" Name="Default"/><Extrusion id="24" Name="Boss1"/></Keywords>` + " ".repeat(kb * 1024),
+    "docProps/custom.xml": `<P><property name="A"><lpstr>1</lpstr></property></P>` + " ".repeat(kb * 1024),
+  });
+
+  it("count as absent", async () => {
+    const small = await parseSwFile(part(1024));
+    assert.deepEqual(small.properties, { A: "1" });
+    assert.equal(small.features?.length, 1);
+    const large = await parseSwFile(part(16 * 1024));
+    assert.equal(large.properties, undefined);
+    assert.equal(large.features, undefined);
   });
 });
 

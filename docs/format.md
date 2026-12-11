@@ -94,6 +94,11 @@ CAD-Viewer-Projekt (`src/sw.js`).
 | `docProps/custom.xml`, `docProps/ISolidWorksInformation.xml` | `properties`: each named `<property>`, value of its first typed child (`vt:lpstr`, `vt:i4`, …; `FPVals` skipped). Unnamed, empty and `_PID_*` entries are skipped. |
 | `docProps/core.xml` | `properties`: root children by local name (`title`, `creator`, `created`, …). On a name clash, custom wins over ISolidWorksInformation, which wins over core. |
 
+A stream may have at most 256 MB. Streams that are small in real files have lower limits:
+stamps 64 KB, XML and other model data (`VisualStates`, sheet names) 16 MB, images 64 MB. A
+larger one counts as absent. An OLE2 entry gives only its stored size, so there the limit also
+applies while inflating.
+
 ## Drawings (`.SLDDRW`)
 
 A file is a drawing when it has `Images/Sheet_*`, `SheetPreviews/*` or
@@ -151,10 +156,12 @@ strip is `(i, i+1, i+2)` for even `i` and `(i+1, i, i+2)` for odd `i`. The resul
 wound outward: the signed volume is positive.
 
 **Duplicate thread faces.** Under a cosmetic thread, SolidWorks stores the cylinder a second
-time. The copy is the only kind of face without an id in the samples: 13 in `Sr220106_13RevB`,
-16 each in `Sr220513_01RevB` and `Sr261102_01`. The decoder drops a face that has no id and
-the bounding box of a face that has one. The face count of these parts then matches
-SolidWorks'.
+time. The copy is the only kind of face without an id in the samples (ZIP-like files): 13 in
+`Sr220106_13RevB`, 16 each in `Sr220513_01RevB` and `Sr261102_01`. The decoder drops a face
+without an id when a face with one has the same bounding box, area and centroid. The two may
+differ by 1 % in area, and by 1 % of the box's diagonal in the centroid; the samples stay below
+0.003 %. The box alone is not enough: the two triangles of a split square share it. The face
+count of these parts then matches SolidWorks'.
 
 ## Face ids
 
@@ -174,7 +181,8 @@ possibly more than once. The innermost id names the feature the copies started f
 
 All 1044 faces of the 28 parts get the feature name SolidWorks reports, in the same order
 (`tests/wahrheit_flaechen_testdaten.json` in the decoder repo). Names are read for part
-files only.
+files only. OLE2 files (2014 and earlier) yield no face ids, so their faces have no feature
+name and no duplicates are dropped.
 
 ## Compatibility audit
 
@@ -309,6 +317,8 @@ junk byte (`0x86`) precedes it in all 33 sample parts.
   `swMostRecentConfiguration="YES"` in `swXmlContents/Features` (parts) or
   `COMPINSTANCETREE` (assemblies).
 - Features are read for parts only.
+- The samples nest two levels deep (hole, sketch). The decoder leaves out links that
+  would close a cycle or nest more than 64 features.
 
 **Material.** `KeyWords` names the material of each configuration.
 `swXmlContents/MATERIALTREE`, in 7 of the 28 `testdaten` parts, adds the density: each
@@ -323,7 +333,13 @@ rounded to `0.00`. Values can also be older than the model, so they count only i
 
 - all 14 are finite, and volume and area are positive,
 - they belong to the active configuration and the mesh is not stale,
-- the volume is within 2 % of the mesh's and the center of mass inside its bounding box.
+- they fit the mesh, whose facets cut curved faces a little short:
+
+| Value | Tolerance | Worst accepted sample |
+| --- | ---: | ---: |
+| volume | 1.25 % | 0.98 % |
+| area | 1.5 % | 0.42 % |
+| center of mass, of the bounding box's diagonal | 0.25 % | 0.085 % |
 
 A density of 1000 kg/m³ is SolidWorks' default and means no material, so the mass is dropped.
 3 of the 4 pass, with a mass; their volumes match the reference within
@@ -355,14 +371,14 @@ arrays.
   Edges are the triangle sides that a face uses only once. Vertices are welded on a
   1e-4 mm grid. The segments are grouped by face pair, chained, and split where the
   direction turns by more than 50°.
-- **Stats.** `SwParseResult.stats` holds the world-space bounding box, volume and
-  area over every mesh, hidden instances included. The volume uses the divergence
+- **Stats.** `SwParseResult.stats` holds the world-space bounding box, volume, its
+  center and area over every mesh, hidden instances included. The volume uses the divergence
   theorem, with each triangle oriented along its vertex normals. The box adds the
   analytic extent of full outer cylinders, so `zylinder` (Ø50×80) measures
   50 × 80 × 50 instead of the facets' 49.64.
 - **Budget.** Assembly instances share `positions`, so each distinct mesh is analysed
   once. Above 1.5 M distinct vertices, `parseSwFile` skips the face and edge analysis
-  with a warning but still computes the stats. A synthetic mesh with 1.5 M vertices
+  with the issue `analysis-skipped` (severity `info`) but still computes the stats. A synthetic mesh with 1.5 M vertices
   and 7500 faces takes about 1.1 s. The sample parts take under 10 ms each.
 - **Measuring** runs on the main thread on picked elements (`SwPick`: a face or edge
   of a mesh, or a world point). It honours the instance `matrix`, which must be rigid

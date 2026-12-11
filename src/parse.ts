@@ -1,6 +1,8 @@
 import {
   containerVersion,
   openSwContainer,
+  readOptionalEntry,
+  STREAM_LIMITS,
   type SwContainer,
 } from "./container.ts";
 import { readAssembly } from "./assembly.ts";
@@ -54,12 +56,11 @@ const optional = async <T>(read: () => T | Promise<T>): Promise<T | undefined> =
 export const parseSwFile = async (bytes: Uint8Array): Promise<SwParseResult> => {
   const c = openSwContainer(bytes);
   const kind = documentKind(c);
-  // Inflating runs off this thread, so the small streams are read side by side.
-  const [preview, properties, details] = await Promise.all([
-    optional(() => readContainerPreview(c, { sheets: false })),
-    optional(() => readProperties(c)),
-    readDetails(c, kind),
-  ]);
+  // One after the other: streams inflated side by side add up, and a crafted file makes
+  // each as large as it may be.
+  const preview = await optional(() => readContainerPreview(c, { sheets: false }));
+  const properties = await optional(() => readProperties(c));
+  const details = await readDetails(c, kind);
   const result: SwParseResult = {
     kind,
     version: containerVersion(c),
@@ -118,7 +119,7 @@ const decodePart = async (c: SwContainer, result: SwParseResult) => {
     addIssue(result, result.preview ? "mesh-missing-preview" : "mesh-missing");
     return;
   }
-  const visualStates = await optional(() => readOptional(c, "ThirdPtyStore/VisualStates"));
+  const visualStates = await readOptionalEntry(c.find("ThirdPtyStore/VisualStates"), STREAM_LIMITS.data);
   mesh.color = await optional(() => readBodyColor(visualStates ?? new Uint8Array()) ?? readBodyColor(displayLists));
   // Colors go by scanned face: a record reaches up to the next face table, kept or not.
   const colors = await optional(() => readFaceColors(displayLists, scanned));
@@ -146,11 +147,9 @@ const faceFeatures = (meshes: readonly SwMesh[]) => {
 /** What a part or assembly says about itself besides geometry and properties. */
 const readDetails = async (c: SwContainer, kind: SwDocumentKind) => {
   if (kind === "drawing") return {};
-  const [keyWords, materials, stale] = await Promise.all([
-    optional(() => readKeyWords(c)),
-    kind === "part" ? optional(() => readMaterialTree(c)) : undefined,
-    optional(() => isMeshStale(c)),
-  ]);
+  const keyWords = await optional(() => readKeyWords(c));
+  const materials = kind === "part" ? await optional(() => readMaterialTree(c)) : undefined;
+  const stale = await optional(() => isMeshStale(c));
   return { keyWords, materials, stale };
 };
 

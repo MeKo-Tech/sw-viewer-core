@@ -559,10 +559,12 @@ export const analyzeMesh = (mesh: SwMesh): void => {
 export interface MassProperties {
   volume: number;
   area: number;
+  /** Centre of volume; absent without a volume. */
+  centroid?: Vec3;
 }
 
 /**
- * Divergence-theorem volume and surface area. Each triangle is oriented along its
+ * Divergence-theorem volume, its centre, and surface area. Each triangle is oriented along its
  * vertex normals first, so strips with mixed winding still sum correctly.
  */
 export const massProperties = (mesh: Pick<SwMesh, "positions" | "indices" | "normals">): MassProperties => {
@@ -570,6 +572,7 @@ export const massProperties = (mesh: Pick<SwMesh, "positions" | "indices" | "nor
   const n = mesh.normals && mesh.normals.length === p.length ? mesh.normals : undefined;
   const ix = mesh.indices;
   let vol = 0;
+  let mx = 0, my = 0, mz = 0;
   let area2 = 0;
   for (let t = 0; t + 2 < ix.length; t += 3) {
     const a = 3 * ix[t], b = 3 * ix[t + 1], c = 3 * ix[t + 2];
@@ -589,8 +592,13 @@ export const massProperties = (mesh: Pick<SwMesh, "positions" | "indices" | "nor
       if (s < 0) v = -v;
     }
     vol += v;
+    // The tetrahedron with the origin has its centre at a quarter of the corners' sum.
+    mx += v * (p[a] + p[b] + p[c]);
+    my += v * (p[a + 1] + p[b + 1] + p[c + 1]);
+    mz += v * (p[a + 2] + p[b + 2] + p[c + 2]);
   }
-  return { volume: Math.abs(vol / 6), area: area2 / 2 };
+  const centroid: Vec3 = [mx / (4 * vol), my / (4 * vol), mz / (4 * vol)];
+  return { volume: Math.abs(vol / 6), area: area2 / 2, ...(centroid.every(Number.isFinite) ? { centroid } : {}) };
 };
 
 /** Vertices referenced by `indices`, in first-use order, out-of-range indices dropped. */
@@ -614,7 +622,7 @@ const usedVertices = (cache: Map<Float32Array, Map<Uint32Array, Uint32Array>>, p
 };
 
 /**
- * Bounding box, volume and area of all meshes in world space (via `matrix`). Every
+ * Bounding box, volume, its centre, and area of all meshes in world space (via `matrix`). Every
  * mesh counts, hidden instances included, since they are part of the model the
  * viewer can show. The box includes the analytic extent of full outer cylinders in
  * `mesh.faces` (the facets lie inside the true circle). Matrices are assumed rigid
@@ -631,13 +639,16 @@ export const computeStats = (meshes: SwMesh[]): SwModelStats | undefined => {
   };
   let volume = 0;
   let area = 0;
+  let moment: Vec3 = [0, 0, 0];
   const usedCache = new Map<Float32Array, Map<Uint32Array, Uint32Array>>();
   for (const mesh of meshes) {
     let mp = mass.get(mesh.positions);
     if (!mp) mass.set(mesh.positions, (mp = massProperties(mesh)));
     const m = mesh.matrix;
     const s = scaleOf(m);
-    volume += mp.volume * (m ? Math.abs(det3(m)) : 1);
+    const meshVolume = mp.volume * (m ? Math.abs(det3(m)) : 1);
+    volume += meshVolume;
+    if (mp.centroid) moment = add(moment, scale(transformPoint(m, mp.centroid), meshVolume));
     area += mp.area * s * s;
     const p = mesh.positions;
     // Only vertices that triangles use; the list is shared by instances of one part.
@@ -680,7 +691,8 @@ export const computeStats = (meshes: SwMesh[]): SwModelStats | undefined => {
     }
   }
   if (!Number.isFinite(lo[0])) return { bboxMin: [0, 0, 0], bboxMax: [0, 0, 0], volume, area };
-  return { bboxMin: lo, bboxMax: hi, volume, area };
+  const centroid = scale(moment, 1 / volume);
+  return { bboxMin: lo, bboxMax: hi, volume, area, ...(centroid.every(Number.isFinite) ? { centroid } : {}) };
 };
 
 /** Snap point for measuring: edge ends, line midpoints and circle centres (mesh space). */

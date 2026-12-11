@@ -60,7 +60,7 @@ const LIGHTING_DOUBLES = 6;
  * The samples show the flag: 1 in every appearance with a texture name (and in one
  * without), 0 in all others, which are body or inherited appearances. They do not show
  * that a face's own appearance with flag 0 is drawn in its COLORREF, since every one
- * they have (107 threads, one unnamed) has flag 1; that is assumed from the bodies.
+ * they have (104 threads and one unnamed) has flag 1; that is assumed from the bodies.
  */
 const plainColor = (bytes: Uint8Array, namesEnd: number): Rgb | undefined => {
   const textureAt = namesEnd + 8 * LIGHTING_DOUBLES;

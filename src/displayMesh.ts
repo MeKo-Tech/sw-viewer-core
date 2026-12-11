@@ -113,8 +113,7 @@ export const scanFaceTables = (
 export const faceTableEnd = (f: FaceTess) =>
   f.offset + 3 * 16 + 4 * (f.stripLengths.length + f.positions.length + f.normals.length);
 
-/** Bounding box as a key, to the micrometre. */
-const boxKey = (f: FaceTess) => {
+const boundingBox = (f: FaceTess) => {
   const box = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
   for (let i = 0; i < f.positions.length; i++) {
     const k = i % 3;
@@ -122,23 +121,68 @@ const boxKey = (f: FaceTess) => {
     if (x < box[k]) box[k] = x;
     if (x > box[k + 3]) box[k + 3] = x;
   }
-  return box.map((x) => Math.round(x * 1e6)).join(",");
+  return box;
 };
+
+/** Bounding box as a key, to the micrometre. */
+const boxKey = (f: FaceTess) => boundingBox(f).map((x) => Math.round(x * 1e6)).join(",");
+
+/** Area and centroid of a face's triangles, NaN for a face without area. */
+const areaAndCentroid = ({ positions: p, stripLengths }: FaceTess) => {
+  let area = 0;
+  const sum = [0, 0, 0];
+  let at = 0;
+  for (const length of stripLengths) {
+    for (let a = at; a + 6 < at + 3 * length; a += 3) {
+      const u = [0, 1, 2].map((k) => p[a + 3 + k] - p[a + k]);
+      const v = [0, 1, 2].map((k) => p[a + 6 + k] - p[a + k]);
+      const t = Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / 2;
+      area += t;
+      for (let k = 0; k < 3; k++) sum[k] += (t * (p[a + k] + p[a + 3 + k] + p[a + 6 + k])) / 3;
+    }
+    at += 3 * length;
+  }
+  return { area, centroid: sum.map((x) => x / area) };
+};
+
+/** How far two copies of a face may be apart, in area and in the position of the centroid
+ *  (against the bounding box's diagonal). They are cut into different triangles, yet the
+ *  samples differ by no more than 0.003 %. */
+const DUPLICATE_TOLERANCE = 0.01;
+/** Faces compared per bounding box (the samples need one), so that a crafted file with one
+ *  box for all its faces does not take quadratic time. */
+const MAX_CANDIDATES = 16;
 
 /**
  * Indices of duplicate faces: SolidWorks stores the cylinder under a cosmetic thread a
- * second time, without the id every other face has. Such a face is dropped when one
- * with an id has the same bounding box. `hasId` tells which faces carry an id.
+ * second time, without the id every other face has. Such a face is dropped when one with
+ * an id has the same bounding box, area and centroid. The box alone is not enough: the
+ * two triangles of a split square share it, and their area. `hasId` tells which faces
+ * carry an id.
  */
 export const duplicateFaces = (faces: readonly FaceTess[], hasId: (index: number) => boolean): Set<number> => {
   const out = new Set<number>();
   const anonymous = faces.flatMap((_, i) => (hasId(i) ? [] : [i]));
   if (!anonymous.length || anonymous.length === faces.length) return out;
-  const boxes = new Set<string>();
+  const keys = anonymous.map((i) => boxKey(faces[i]));
+  const candidates = new Map<string, ReturnType<typeof areaAndCentroid>[]>(keys.map((key) => [key, []]));
   faces.forEach((f, i) => {
-    if (hasId(i)) boxes.add(boxKey(f));
+    const list = hasId(i) ? candidates.get(boxKey(f)) : undefined;
+    if (list && list.length < MAX_CANDIDATES) list.push(areaAndCentroid(f));
   });
-  for (const i of anonymous) if (boxes.has(boxKey(faces[i]))) out.add(i);
+  anonymous.forEach((i, n) => {
+    const list = candidates.get(keys[n])!;
+    if (!list.length) return;
+    const box = boundingBox(faces[i]);
+    const diagonal = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
+    const { area, centroid } = areaAndCentroid(faces[i]);
+    const same = list.some(
+      (x) =>
+        Math.abs(x.area - area) <= DUPLICATE_TOLERANCE * area &&
+        Math.hypot(...x.centroid.map((c, k) => c - centroid[k])) <= DUPLICATE_TOLERANCE * diagonal
+    );
+    if (same) out.add(i);
+  });
   return out;
 };
 

@@ -13,7 +13,7 @@
 // docs/format.md.
 
 import { fileStem, parseComponentTree, type SwComponentTree } from "./assemblyTree.ts";
-import type { SwContainer } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer } from "./container.ts";
 import { buildBodyMesh, scanFaceTables, type FaceTess } from "./displayMesh.ts";
 import { addIssue, addIssuesFrom, type SwIssueSink } from "./issues.ts";
 import { readMfcUnicodeString } from "./mfc.ts";
@@ -55,13 +55,13 @@ const mfcStrings = (bytes: Uint8Array) => {
 
 /** Sheet images in sheet order, named from `SheetPreviews/SheetNames`. */
 export const readSheets = async (c: SwContainer): Promise<SwSheet[]> => {
-  const namesRaw = await readEntry(c, "SheetPreviews/SheetNames").catch(() => undefined);
+  const namesRaw = await readOptionalEntry(c.entries.find((e) => e.name === "SheetPreviews/SheetNames"), STREAM_LIMITS.data);
   const names = namesRaw ? mfcStrings(namesRaw).map((s) => s.value) : [];
   const found: { index: number; image: Uint8Array }[] = [];
   for (const e of c.entries) {
     const m = /^Images\/Sheet_(\d+)$/.exec(e.name);
-    if (!m || !e.size) continue;
-    const image = await e.read().catch(() => undefined);
+    if (!m) continue;
+    const image = await readOptionalEntry(e, STREAM_LIMITS.image);
     if (image && PNG_MAGIC.every((b, i) => image[i] === b)) found.push({ index: Number(m[1]), image });
   }
   found.sort((a, b) => a.index - b.index);
@@ -166,8 +166,8 @@ export const readDrawingModel = async (c: SwContainer, maxVertices: number): Pro
   // its own origin.
   let tree: SwComponentTree | undefined;
   for (const e of c.entries) {
-    if (!/^swXmlContents\/xmlstream/i.test(e.name) || !e.size) continue;
-    const xml = await e.read().catch(() => undefined);
+    if (!/^swXmlContents\/xmlstream/i.test(e.name)) continue;
+    const xml = await readOptionalEntry(e, STREAM_LIMITS.data);
     tree = xml && parseComponentTree(xml);
     if (tree) break;
   }

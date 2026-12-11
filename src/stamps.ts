@@ -3,12 +3,11 @@
 // count the display lists were made at (u32 at 0). They differ when the file was saved
 // without rebuilding the display.
 
-import type { SwContainer, SwEntry } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer, type SwEntry } from "./container.ts";
 
 const readU32 = async (entry: SwEntry | undefined, at: number) => {
-  if (!entry?.size) return;
-  const b = await entry.read();
-  return b.length >= at + 4 ? new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at, true) : undefined;
+  const b = await readOptionalEntry(entry, STREAM_LIMITS.stamp);
+  return b && b.length >= at + 4 ? new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(at, true) : undefined;
 };
 
 /** true when both stamps are there and differ. */

@@ -4,7 +4,7 @@ import {
   type SwComponentTree,
   type SwTreeLeaf,
 } from "./assemblyTree.ts";
-import type { SwContainer, SwEntry } from "./container.ts";
+import { readOptionalEntry, STREAM_LIMITS, type SwContainer, type SwEntry } from "./container.ts";
 import { buildBodyMesh, scanFaceTables, type FaceTess } from "./displayMesh.ts";
 import { addIssue, addIssuesFrom, type SwIssueSink } from "./issues.ts";
 import { readMfcUnicodeString } from "./mfc.ts";
@@ -607,7 +607,7 @@ export const readAssembly = async (
   maxVertices: number
 ): Promise<SwAssemblyContent> => {
   const treeEntry = container.find("swXmlContents/COMPINSTANCETREE");
-  const treeBytes = treeEntry?.size ? await treeEntry.read().catch(() => undefined) : undefined;
+  const treeBytes = await readOptionalEntry(treeEntry, STREAM_LIMITS.data);
   const tree = treeBytes?.length ? parseComponentTree(treeBytes) : undefined;
   if (!tree || !tree.roots.length) {
     const out: SwAssemblyContent = { meshes: [], warnings: [] };

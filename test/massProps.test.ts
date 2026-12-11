@@ -13,7 +13,7 @@ import { u32 } from "./swFile.ts";
 /** A 20 × 10 × 5 mm block of steel. */
 const value = ({ com = [0.01, 0.005, 0.0025], volume = 1e-6, area = 7e-4, mass = 0.00785 } = {}) =>
   [...com, volume, area, mass, 1, 2, 3, 0, 0, 0, 1, 0].map((x) => x.toFixed(16)).join(", ");
-const STATS = { bboxMin: [0, 0, 0] as [number, number, number], bboxMax: [20, 10, 5] as [number, number, number], volume: 1000, area: 700 };
+const STATS = { bboxMin: [0, 0, 0] as [number, number, number], bboxMax: [20, 10, 5] as [number, number, number], volume: 1000, area: 700, centroid: [10, 5, 2.5] as [number, number, number] };
 
 const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-6 * Math.max(1, Math.abs(b)), `${a} ≉ ${b}`);
 
@@ -58,18 +58,34 @@ describe("massPropsOf", () => {
     assert.equal(massPropsOf({ "SW-MassProp-Config-2": value() }, 2, undefined), undefined);
   });
 
-  it("wants the volume within 2 % of the mesh", () => {
-    assert.ok(of({ volume: 1.019e-6 }));
-    assert.ok(of({ volume: 0.981e-6 }));
-    assert.equal(of({ volume: 1.021e-6 }), undefined);
-    assert.equal(of({ volume: 0.979e-6 }), undefined);
+  it("wants the volume within 1.25 % of the mesh", () => {
+    assert.ok(of({ volume: 1.012e-6 }));
+    assert.ok(of({ volume: 0.988e-6 }));
+    assert.equal(of({ volume: 1.013e-6 }), undefined);
+    assert.equal(of({ volume: 0.987e-6 }), undefined);
     assert.equal(of({}, 2, { ...STATS, volume: 0 }), undefined);
   });
 
-  it("wants the centre of mass inside the box", () => {
-    assert.ok(of({ com: [0.0200001, 0, 0] }));
-    assert.equal(of({ com: [0.021, 0, 0] }), undefined);
-    assert.equal(of({ com: [0, -0.001, 0] }), undefined);
+  it("wants the area within 1.5 % of the mesh", () => {
+    assert.ok(of({ area: 7.1e-4 }));
+    assert.ok(of({ area: 6.9e-4 }));
+    assert.equal(of({ area: 7.11e-4 }), undefined);
+    assert.equal(of({ area: 6.89e-4 }), undefined);
+    // Outdated: a similar volume, half as much surface again.
+    const cube = { bboxMin: [0, 0, 0], bboxMax: [100, 100, 100], volume: 1e6, area: 6e4, centroid: [50, 50, 50] } as typeof STATS;
+    const com = [0.05, 0.05, 0.05];
+    assert.ok(of({ com, volume: 1e-3, area: 6e-2 }, 2, cube));
+    assert.equal(of({ com, volume: 0.981e-3, area: 9e-2 }, 2, cube), undefined);
+    assert.equal(of({ com, volume: 1e-3, area: 9e-2 }, 2, cube), undefined);
+  });
+
+  it("wants the centre of mass within 0.25 % of the diagonal of the mesh's", () => {
+    // The diagonal is 22.9 mm.
+    assert.ok(of({ com: [0.01005, 0.005, 0.0025] }));
+    assert.equal(of({ com: [0.01006, 0.005, 0.0025] }), undefined);
+    assert.equal(of({ com: [0.01, 0.005, 0.0026] }), undefined);
+    const { centroid: _, ...unknown } = STATS;
+    assert.equal(of({}, 2, unknown as typeof STATS), undefined);
   });
 });
 
@@ -110,6 +126,8 @@ describe("isMeshStale", () => {
     assert.equal(await isMeshStale(container({ ...display(105) })), false);
     assert.equal(await isMeshStale(container({ ...model(105) })), false);
     assert.equal(await isMeshStale(container({ ...model(105), "_DL_VERSION_1/DLUpdateStamp": new Uint8Array(3) })), false);
+    // Far more than a stamp.
+    assert.equal(await isMeshStale(container({ ...model(105), "_DL_VERSION_1/DLUpdateStamp": new Uint8Array(100_000) })), false);
   });
 });
 

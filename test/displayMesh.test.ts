@@ -112,8 +112,11 @@ describe("duplicateFaces", () => {
     positions: Float32Array.from(positions),
     normals: new Float32Array(positions.length),
   });
-  const thread = face(0, 0, 0, 0.01, 0.02, 0.03);
-  const faces = [thread, face(0.01, 0, 0.03, 0, 0.02, 0, 0.005, 0.01, 0.01), face(1, 1, 1, 2, 2, 2)];
+  const face2 = (...points: number[][]) => face(...points.flat());
+  /** The same rectangle, split along its one and its other diagonal. */
+  const thread = face2([0, 0, 0], [0.01, 0, 0.03], [0, 0.02, 0], [0.01, 0.02, 0.03]);
+  const copy = face2([0.01, 0, 0.03], [0.01, 0.02, 0.03], [0, 0, 0], [0, 0.02, 0]);
+  const faces = [thread, copy, face2([1, 1, 1], [2, 2, 2], [1, 2, 1])];
 
   it("finds a face without an id in the box of one with an id", () => {
     assert.deepEqual([...duplicateFaces(faces, (i) => i !== 0)], [0]);
@@ -126,9 +129,34 @@ describe("duplicateFaces", () => {
   });
 
   it("allows for rounding in the box", () => {
-    const close = face(1e-8, 0, 0, 0.01, 0.02, 0.03);
-    assert.deepEqual([...duplicateFaces([close, thread], (i) => i === 1)], [0]);
-    const other = face(1e-5, 0, 0, 0.01, 0.02, 0.03);
-    assert.deepEqual([...duplicateFaces([other, thread], (i) => i === 1)], []);
+    const moved = (by: number) => ({ ...thread, positions: thread.positions.map((x) => x + by) });
+    assert.deepEqual([...duplicateFaces([moved(1e-8), copy], (i) => i === 1)], [0]);
+    assert.deepEqual([...duplicateFaces([moved(1e-5), copy], (i) => i === 1)], []);
+  });
+
+  it("keeps a face of another size or place in the same box", () => {
+    const [a, b, c, d] = [[0, 0, 0], [0.01, 0, 0], [0, 0.01, 0], [0.01, 0.01, 0]];
+    const square = face2(a, b, c, d);
+    // A triangle has half the area. Two that make up the square have the same.
+    assert.deepEqual([...duplicateFaces([face2(a, b, c), square], (i) => i === 1)], []);
+    assert.deepEqual([...duplicateFaces([face2(a, b, c), face2(d, c, b)], (i) => i === 1)], []);
+    assert.deepEqual([...duplicateFaces([face2(a, b, c), face2(d, c, b), face2(b, c, a)], (i) => i > 0)], [0]);
+    // 0.5 % smaller: a corner cut off. 2 %: no copy.
+    const cut = (x: number) => face2([0, 0, 0], [0.01 - x, 0, 0], [0, 0.01, 0], [0.01, x, 0], [0.01, 0.01, 0]);
+    assert.deepEqual([...duplicateFaces([cut(0.001), square], (i) => i === 1)], [0]);
+    assert.deepEqual([...duplicateFaces([cut(0.002), square], (i) => i === 1)], []);
+  });
+
+  it("does not compare every face with every other", () => {
+    const many = Array.from({ length: 40_000 }, () => face2([0, 0, 0], [0.01, 0, 0], [0, 0.01, 0]));
+    const start = performance.now();
+    many.push(face2([0.01, 0.01, 0], [0, 0.01, 0], [0.01, 0, 0]));
+    assert.equal(duplicateFaces(many, (i) => i % 2 === 1).size, 20_000);
+    assert.ok(performance.now() - start < 2000);
+  });
+
+  it("keeps a face without an area", () => {
+    const line = face2([0, 0, 0], [0.01, 0, 0], [0, 0, 0]);
+    assert.deepEqual([...duplicateFaces([line, line], (i) => i === 1)], []);
   });
 });
