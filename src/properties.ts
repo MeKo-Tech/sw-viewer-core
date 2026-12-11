@@ -50,14 +50,16 @@ export const readCoreProperties = (xml: Uint8Array | string, out: Record<string,
 
 /** All document properties, or undefined when the file has none (e.g. OLE2 parts). */
 export const readProperties = async (c: SwContainer): Promise<Record<string, string> | undefined> => {
-  const out: Record<string, string> = {};
-  for (const source of PROPERTY_SOURCES) {
+  const streams = await Promise.all(PROPERTY_SOURCES.map((source) => {
     const entry = c.entries.find((e) => e.name === source);
-    if (!entry?.size) continue;
-    const bytes = await entry.read().catch(() => undefined);
-    if (!bytes) continue;
+    return entry?.size ? entry.read().catch(() => undefined) : undefined;
+  }));
+  const out: Record<string, string> = {};
+  PROPERTY_SOURCES.forEach((source, i) => {
+    const bytes = streams[i];
+    if (!bytes) return;
     if (source.endsWith("core.xml")) readCoreProperties(bytes, out);
     else readPropertyList(bytes, out);
-  }
+  });
   return Object.keys(out).length ? out : undefined;
 };

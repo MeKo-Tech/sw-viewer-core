@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { scanFaceTables } from "../src/displayMesh.ts";
+import { buildBodyMesh, duplicateFaces, scanFaceTables } from "../src/displayMesh.ts";
 
 /** One face table: a strip-length channel (u32) followed by a position and a
  *  normal channel (float32×3), each with the 16-byte header the scanner expects. */
@@ -60,5 +60,75 @@ describe("scanFaceTables", () => {
     const stream = concat(faceTable([3]), faceTable([3]));
 
     assert.throws(() => scanFaceTables(stream, 5), /display mesh too large/);
+  });
+
+  it("rejects strip lengths that do not add up", () => {
+    const bad = faceTable([3, 4]);
+    new DataView(bad.buffer).setUint32(16, 2, true);
+    assert.equal(scanFaceTables(concat(bad, faceTable([3]))).length, 1);
+  });
+
+  // `groups` runs of strip-length headers, 16 bytes apart, whose strips all reach to the
+  // position channel behind their run, so every header passes all header checks.
+  const overlapping = (groups: number, headers: number, n: number) => {
+    const size = 16 * headers + 16;
+    const out = new Uint8Array(groups * size + 16 + 24 * n);
+    const v = new DataView(out.buffer);
+    const put = (at: number, ...values: number[]) => values.forEach((x, i) => v.setUint32(at + 4 * i, x, true));
+    for (let g = 0; g < groups; g++) {
+      const posAt = g * size + 16 * headers;
+      for (let i = 0; i < headers; i++) put(g * size + 16 * i, 4, 8, 2, 4 * (headers - i - 1));
+      put(posAt, 12, 100, 2, n);
+      put(posAt + 16 + 12 * n, 12, 100, 2, n);
+    }
+    return out;
+  };
+
+  it("does not sum overlapping candidates over and over", () => {
+    assert.throws(() => scanFaceTables(overlapping(300, 200, 84_000)), /malformed display mesh/);
+    // With a small vertex count no sum gets far, however many strips there are.
+    const start = performance.now();
+    assert.deepEqual(scanFaceTables(overlapping(1, 200_000, 100_000)), []);
+    assert.ok(performance.now() - start < 2000);
+  });
+});
+
+describe("buildBodyMesh", () => {
+  it("turns strips into triangles with alternating winding", () => {
+    const mesh = buildBodyMesh(scanFaceTables(concat(faceTable([4, 2, 3]), faceTable([3]))))!;
+    assert.deepEqual([...mesh.indices], [0, 1, 2, 2, 1, 3, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(mesh.faceRanges, [{ start: 0, count: 9 }, { start: 9, count: 3 }]);
+  });
+
+  it("gives no mesh without faces", () => {
+    assert.equal(buildBodyMesh([]), null);
+  });
+});
+
+describe("duplicateFaces", () => {
+  const face = (...positions: number[]) => ({
+    offset: 0,
+    stripLengths: Uint32Array.of(positions.length / 3),
+    positions: Float32Array.from(positions),
+    normals: new Float32Array(positions.length),
+  });
+  const thread = face(0, 0, 0, 0.01, 0.02, 0.03);
+  const faces = [thread, face(0.01, 0, 0.03, 0, 0.02, 0, 0.005, 0.01, 0.01), face(1, 1, 1, 2, 2, 2)];
+
+  it("finds a face without an id in the box of one with an id", () => {
+    assert.deepEqual([...duplicateFaces(faces, (i) => i !== 0)], [0]);
+  });
+
+  it("keeps it when only faces without an id share the box", () => {
+    assert.deepEqual([...duplicateFaces(faces, (i) => i === 2)], []);
+    assert.deepEqual([...duplicateFaces(faces, () => false)], []);
+    assert.deepEqual([...duplicateFaces(faces, () => true)], []);
+  });
+
+  it("allows for rounding in the box", () => {
+    const close = face(1e-8, 0, 0, 0.01, 0.02, 0.03);
+    assert.deepEqual([...duplicateFaces([close, thread], (i) => i === 1)], [0]);
+    const other = face(1e-5, 0, 0, 0.01, 0.02, 0.03);
+    assert.deepEqual([...duplicateFaces([other, thread], (i) => i === 1)], []);
   });
 });
