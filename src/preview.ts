@@ -46,6 +46,32 @@ export const readContainerPreview = async (
   return;
 };
 
+/** Width and height of a PNG or BMP, from its header. */
+export const imageSize = (b: Uint8Array): { width: number; height: number } | undefined => {
+  if (b.length < 26) return;
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (isPng(b)) return { width: v.getUint32(16), height: v.getUint32(20) };
+  if (b[0] === 0x42 && b[1] === 0x4d) return { width: v.getInt32(18, true), height: Math.abs(v.getInt32(22, true)) };
+  return;
+};
+
+/**
+ * The `Preview` bitmap of a drawing, when it is larger than `than` (its PNG thumbnail or
+ * sheet image) in both directions. It shows the active sheet in the size of the
+ * SolidWorks window, so its small print is readable where the 640×480 thumbnail's is not.
+ */
+export const readLargePreview = async (
+  c: SwContainer,
+  than: Uint8Array
+): Promise<SwPreviewImage | undefined> => {
+  const dib = await read(c, "Preview");
+  const bytes = dib && previewDibToBmp(dib);
+  const large = bytes && imageSize(bytes);
+  const small = imageSize(than);
+  if (!large || !small || large.width <= small.width || large.height <= small.height) return;
+  return { bytes, type: "image/bmp" };
+};
+
 /** The thumbnail embedded in a SolidWorks file (.sldprt, .sldasm, .slddrw; modern
  *  and pre-2015 OLE2 containers), or undefined when the file carries none.
  *  Throws SwContainerError when the bytes are not a SolidWorks container. */
