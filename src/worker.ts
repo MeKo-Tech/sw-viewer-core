@@ -12,6 +12,7 @@ const post = (msg: SwParseReply, transfer: Transferable[] = []) =>
   (self as unknown as DedicatedWorkerGlobalScope).postMessage(msg, transfer);
 
 self.onmessage = async (ev: MessageEvent<SwParseRequest>) => {
+  // Starts the host's parse timeout, so it comes before anything touches the file.
   post({ type: "parsing" });
   try {
     const result = await parseSwFile(new Uint8Array(ev.data.buffer));
