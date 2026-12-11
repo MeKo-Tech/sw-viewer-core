@@ -58,7 +58,9 @@ export const parseSwInWorker = (
       return;
     }
     const worker = createWorker();
+    let settled = false;
     const finish = () => {
+      settled = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
       worker.terminate();
@@ -73,6 +75,8 @@ export const parseSwInWorker = (
     signal?.addEventListener("abort", onAbort, { once: true });
 
     worker.onmessage = (ev: MessageEvent<SwParseReply>) => {
+      // A late "parsing" would start a timer nobody clears.
+      if (settled) return;
       const msg = ev.data;
       if (msg.type === "parsing") {
         if (started) return;

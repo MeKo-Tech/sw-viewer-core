@@ -41,7 +41,9 @@ export type {
 export * from "./geometry/index.ts";
 export {
   DEFAULT_PARSE_TIMEOUT_MS,
+  DEFAULT_START_TIMEOUT_MS,
   type ParseInWorkerOptions,
   parseSwInWorker,
   SwParseTimeoutError,
+  SwWorkerStartError,
 } from "./client.ts";
