@@ -5,6 +5,7 @@ export {
   disposeObject,
   EDGE_COLOR,
   fitCamera,
+  fitDistance,
   segmentEdges,
   setEdgesVisible,
   type SwEdgeUserData,

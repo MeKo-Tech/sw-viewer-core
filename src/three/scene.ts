@@ -214,6 +214,31 @@ export interface CameraTarget {
   update(): unknown;
 }
 
+/** Room around a fitted model. */
+const FIT_MARGIN = 1.15;
+
+/**
+ * Distance from the centre of `box` at which a camera looking along `-dir` (unit, +Y up)
+ * just shows the whole box, also in a narrow view.
+ */
+export const fitDistance = (camera: THREE.PerspectiveCamera, box: THREE.Box3, dir: THREE.Vector3): number => {
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+  const tanH = tanV * (camera.aspect > 0 && Number.isFinite(camera.aspect) ? camera.aspect : 1);
+  const right = new THREE.Vector3(0, 1, 0).cross(dir);
+  if (right.lengthSq() < 1e-12) right.set(1, 0, 0);
+  right.normalize();
+  const up = dir.clone().cross(right);
+  const half = box.getSize(new THREE.Vector3()).multiplyScalar(0.5);
+  let d = 0;
+  for (let i = 0; i < 8; i++) {
+    const corner = new THREE.Vector3(i & 1 ? half.x : -half.x, i & 2 ? half.y : -half.y, i & 4 ? half.z : -half.z);
+    const depth = corner.dot(dir);
+    d = Math.max(d, depth + (FIT_MARGIN * Math.abs(corner.dot(right))) / tanH, depth + (FIT_MARGIN * Math.abs(corner.dot(up))) / tanV);
+  }
+  // A single point still needs a camera in front of it.
+  return d || 1;
+};
+
 /** Points `camera` at `obj` (or a box) from an isometric direction and sizes near/far to it. */
 export const fitCamera = (camera: THREE.PerspectiveCamera, obj: THREE.Object3D | THREE.Box3, controls?: CameraTarget) => {
   let box: THREE.Box3;
@@ -227,8 +252,8 @@ export const fitCamera = (camera: THREE.PerspectiveCamera, obj: THREE.Object3D |
   const maxDim = Math.max(...box.getSize(new THREE.Vector3()).toArray()) || 1;
   camera.near = maxDim * 0.01;
   camera.far = maxDim * 100;
-  const d = maxDim * 1.5;
-  camera.position.set(center.x + d, center.y + d, center.z + d);
+  const dir = new THREE.Vector3(1, 1, 1).normalize();
+  camera.position.copy(center).addScaledVector(dir, fitDistance(camera, box, dir));
   camera.lookAt(center);
   camera.updateProjectionMatrix();
   if (controls) {

@@ -14,7 +14,7 @@ import { applyDisplay, edgesShown, SELECTED_COLOR } from "./displayMode.ts";
 import { SwFrameScheduler } from "./frames.ts";
 import { SwMeasureTool, type SwPinnedMeasurement } from "./measure.ts";
 import { formatDimension as formatDimensionDefault, type SwMeasureMode, type SwMeasurement, type SwViewerPick } from "./measureModel.ts";
-import { applyPartColors, buildSwGroup, disposeObject, fitCamera, swMeshData } from "./scene.ts";
+import { applyPartColors, buildSwGroup, disposeObject, fitCamera, fitDistance, swMeshData } from "./scene.ts";
 import { canvasPng, composeScreenshot } from "./screenshot.ts";
 import { contourDelay, type SwBox, type SwSectionSpec, SwSectionView, sectionFromDescription } from "./section.ts";
 import {
@@ -204,8 +204,10 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
   canvas.after(labelRenderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 0.7));
-  const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+  // three.js divides diffuse light by π. Together the lights stay below clipping, so
+  // the faces of a white part still differ; the ground colour keeps undersides readable.
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x8d8d8d, 0.5 * Math.PI));
+  const dirLight = new THREE.DirectionalLight(0xffffff, 0.5 * Math.PI);
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
   if (options.lighting === "headlight") {
     camera.add(dirLight);
@@ -299,9 +301,6 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
   let anim: { from: THREE.Vector3; to: THREE.Vector3; t0: THREE.Vector3; t1: THREE.Vector3; d0: number; d1: number; start: number } | null = null;
   const ANIM_MS = 400;
 
-  /** Same distance as `fitCamera`. */
-  const fitDistance = (b: THREE.Box3) => (Math.max(...b.getSize(new THREE.Vector3()).toArray()) || 1) * 1.5 * Math.sqrt(3);
-
   /** What fitting the model shows: the visible components, or all when none is visible. */
   const fitBox = (): THREE.Box3 | null => {
     if (!model || !box) return null;
@@ -326,15 +325,17 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
   const moveCamera = (dir: THREE.Vector3, fit: THREE.Box3 | null, animate = true) => {
     stopInertia();
     const from = camera.position.clone().sub(controls.target);
-    const d0 = from.length() || fitDistance(fit ?? new THREE.Box3());
+    const toDir = safeDir(dir);
+    const d1 = fit ? fitDistance(camera, fit, toDir) : from.length() || 1;
+    const d0 = from.length() || d1;
     camera.up.set(0, 1, 0);
     anim = {
       from: from.normalize(),
-      to: safeDir(dir),
+      to: toDir,
       t0: controls.target.clone(),
       t1: fit ? fit.getCenter(new THREE.Vector3()) : controls.target.clone(),
       d0,
-      d1: fit ? fitDistance(fit) : d0,
+      d1,
       start: performance.now(),
     };
     if (!animate) stepAnim(anim.start + ANIM_MS);
