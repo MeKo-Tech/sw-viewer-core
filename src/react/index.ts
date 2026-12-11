@@ -21,7 +21,25 @@ export {
 export { SwToolbar, type SwToolbarProps } from "./SwToolbar.tsx";
 export { SwComponentTree, type SwComponentTreeProps } from "./SwComponentTree.tsx";
 export { SwInfoPanel, type SwInfoPanelProps } from "./SwInfoPanel.tsx";
-export { SwSheets, type SwSheetsProps, SwSheetView, type SwSheetViewProps, useSheetUrls } from "./SwSheets.tsx";
+export {
+  SwSheets,
+  type SwSheetsProps,
+  SwSheetView,
+  type SwSheetViewProps,
+  SwZoomImage,
+  type SwZoomImageProps,
+  useSheetUrls,
+} from "./SwSheets.tsx";
+export type { SwZoomDirection, SwZoomVia } from "./usePanZoom.ts";
+export {
+  escapeClears,
+  SHORTCUT_VIEWS,
+  shouldIgnore,
+  shortcutOf,
+  type SwShortcut,
+  type SwShortcutEvent,
+  TREE_SEARCH_SELECTOR,
+} from "./shortcuts.ts";
 export { SwMeasurePanel, type SwMeasurePanelProps } from "./SwMeasurePanel.tsx";
 export {
   type DeepPartial,

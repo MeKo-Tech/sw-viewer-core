@@ -106,6 +106,8 @@ export const swLabelsDe: SwViewerPanelLabels = {
       "analysis-failed": (p) => `Flächen und Kanten konnten nicht erkannt werden; Messen ist nur eingeschränkt möglich: ${p.message}`,
     },
     approxNote: "Werte mit ≈ sind Näherungen aus dem Anzeigenetz.",
+    exactNote: "Werte ohne ≈ hat SolidWorks gespeichert.",
+    more: (n) => `${num(n)} weitere anzeigen`,
     units: { length: "mm", area: "cm²", volume: "cm³", mass: "g", density: "g/cm³" },
   },
   measure: {
