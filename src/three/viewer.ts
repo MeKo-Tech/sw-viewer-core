@@ -7,12 +7,16 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { describe, type SwMeasureItem } from "../geometry/measure.ts";
-import type { SwComponentNode, SwParseResult, Vec3 } from "../types.ts";
-import { componentParents, initialHiddenComponents, isComponentHidden, partColors, setComponentHidden } from "./components.ts";
+import type { SwComponentNode, SwDisplayMode, SwParseResult, Vec3 } from "../types.ts";
+import { clipRange, visibleBox } from "./camera.ts";
+import { componentParents, componentSubtree, initialHiddenComponents, isComponentHidden, partColors, setComponentHidden } from "./components.ts";
+import { applyDisplay, edgesShown, SELECTED_COLOR } from "./displayMode.ts";
+import { SwFrameScheduler } from "./frames.ts";
 import { SwMeasureTool, type SwPinnedMeasurement } from "./measure.ts";
 import { formatDimension as formatDimensionDefault, type SwMeasureMode, type SwMeasurement, type SwViewerPick } from "./measureModel.ts";
-import { applyPartColors, buildSwGroup, disposeObject, fitCamera, setEdgesVisible, swMeshData } from "./scene.ts";
-import { type SwBox, type SwSectionSpec, SwSectionView, sectionFromDescription } from "./section.ts";
+import { applyPartColors, buildSwGroup, disposeObject, fitCamera, swMeshData } from "./scene.ts";
+import { canvasPng, composeScreenshot } from "./screenshot.ts";
+import { contourDelay, type SwBox, type SwSectionSpec, SwSectionView, sectionFromDescription } from "./section.ts";
 import {
   defaultViewCubeLabels,
   type SwStandardView,
@@ -45,6 +49,8 @@ export interface SwViewerOptions {
   edges?: boolean;
   /** Initial colour mode (default "file"). */
   colorMode?: SwColorMode;
+  /** Initial display mode (default "shaded"). */
+  displayMode?: SwDisplayMode;
   /** Show the orientation cube in the top-right corner (default false). */
   viewCube?: boolean;
   /** Texts on the cube faces (default English). */
@@ -62,8 +68,18 @@ export interface SwViewerOptions {
   onSelect?: (picks: SwViewerPick[]) => void;
   /** The pinned dimensions after pinning, removing or clearing. */
   onPinsChange?: (pins: SwPinnedMeasurement[]) => void;
+  /**
+   * A tap or click on a component while measuring is off: its id, or null for empty
+   * space. Not called for models without components. Only reports; select it with
+   * `setSelectedComponent`.
+   */
+  onComponentPick?: (id: string | null) => void;
 }
 
+/**
+ * The viewer draws on demand. Whoever changes `scene`, `camera`, `controls` or
+ * `renderer` directly must call `requestRender()` afterwards.
+ */
 export interface SwViewer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene: THREE.Scene;
@@ -73,10 +89,23 @@ export interface SwViewer {
   readonly labelRenderer: CSS2DRenderer;
   /** Shows the meshes of `result` (or clears the model for null) and fits the camera. */
   setModel(result: SwParseResult | null): THREE.Group | null;
-  /** Fits the camera to the current model again. */
+  /** Draws a frame soon; needed after changing the scene, camera or controls directly. */
+  requestRender(): void;
+  /** Fits the camera to the visible part of the model again. */
   resetView(): void;
+  /** Frames the selected component, else the visible part of the model, keeping the view direction. */
+  fitSelection(options?: { animate?: boolean }): void;
   setBackground(color: THREE.ColorRepresentation): void;
-  /** Shows or hides the model edges. */
+  /** Opaque, see-through (`xray`), or edges only with hidden lines removed (`wireframe`). */
+  setDisplayMode(mode: SwDisplayMode): void;
+  /** Highlights a component and its sub-tree; null for none. Cleared by `setModel`. */
+  setSelectedComponent(id: string | null): void;
+  /**
+   * PNG of the current view in canvas pixels, with background and dimension labels,
+   * without the orientation cube.
+   */
+  screenshot(): Promise<Blob>;
+  /** Shows or hides the model edges (`wireframe` shows them anyway). */
   setEdgesVisible(visible: boolean): void;
   /** Shows or hides a component and its sub-tree. */
   setComponentVisible(id: string, visible: boolean): void;
@@ -108,7 +137,7 @@ export interface SwViewer {
   clearSelection(): void;
   /** Replaces the dimension label formatter (null: default) and redraws. */
   setMeasureFormatter(format: ((item: SwMeasureItem) => string) | null): void;
-  /** Turns the camera to a standard view (or a direction from the target to the camera) and fits the model. */
+  /** Turns the camera to a standard view (or a direction from the target to the camera) and fits the visible model. */
   setView(view: SwStandardView | Vec3, options?: { animate?: boolean; fit?: boolean }): void;
   /** Shows, hides or rebuilds the cube; omitted labels and colours keep the current ones. */
   setViewCube(visible: boolean, labels?: SwViewCubeLabels, colors?: Partial<SwViewCubeColors>): void;
@@ -152,9 +181,10 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
   // stencil: the closed section cap; localClipping: the section plane.
   const renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true });
   renderer.localClippingEnabled = true;
-  const pixelRatio = options.pixelRatio ?? window.devicePixelRatio;
-  renderer.setPixelRatio(Math.min(pixelRatio, options.maxPixelRatio ?? Infinity));
-  renderer.setClearColor(options.background ?? 0xffffff, 1);
+  const pixelRatio = () => Math.min(options.pixelRatio ?? window.devicePixelRatio, options.maxPixelRatio ?? Infinity);
+  renderer.setPixelRatio(pixelRatio());
+  let background: THREE.ColorRepresentation = options.background ?? 0xffffff;
+  renderer.setClearColor(background, 1);
   const canvas = renderer.domElement;
   canvas.style.display = "block";
   canvas.style.outline = "none";
@@ -189,22 +219,46 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
   let model: THREE.Group | null = null;
   let result: SwParseResult | null = null;
   let box: SwBox | null = null;
+  /** Bounding sphere of the whole model, for the depth range. */
+  let sphere: THREE.Sphere | null = null;
   let firstFramePending = false;
   let edgesVisible = options.edges ?? true;
   let colorMode: SwColorMode = options.colorMode ?? "file";
+  let displayMode: SwDisplayMode = options.displayMode ?? "shaded";
+  let selected: ReadonlySet<string> | null = null;
+  const selectedEdges = new THREE.LineBasicMaterial({ color: SELECTED_COLOR });
   let hidden = new Set<string>();
   let parents = new Map<string, string>();
   let components: SwComponentNode[] | undefined;
 
   const section = new SwSectionView();
   scene.add(section.group);
-  let contourRaf = 0;
+  // The contour is computed right before the next frame, or once the section rests when
+  // that takes long; the clipped model and its cap follow at once.
+  let contourDue = false;
+  let contourTimer: ReturnType<typeof setTimeout> | undefined;
+  let contourMs: number | undefined;
+  let triangles = 0;
   const scheduleContours = () => {
-    cancelAnimationFrame(contourRaf);
-    contourRaf = requestAnimationFrame(() => {
-      contourRaf = 0;
-      section.updateContours();
-    });
+    section.clearContours();
+    clearTimeout(contourTimer);
+    contourDue = false;
+    if (section.active) {
+      const due = () => {
+        contourDue = true;
+        requestRender();
+      };
+      const delay = contourDelay(triangles, contourMs);
+      if (delay) contourTimer = setTimeout(due, delay);
+      else due();
+    }
+    requestRender();
+  };
+  const computeContours = () => {
+    contourDue = false;
+    const t0 = performance.now();
+    section.updateContours();
+    if (section.contours) contourMs = performance.now() - t0;
   };
 
   const measure = new SwMeasureTool(
@@ -215,54 +269,89 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
       scene,
       section,
       model: () => model,
-      edgesVisible: () => edgesVisible,
+      edgesVisible: () => edgesShown(displayMode, edgesVisible),
+      requestRender: () => requestRender(),
     },
     {
       onMeasure: (m) => options.onMeasure?.(m),
       onSelect: (p) => options.onSelect?.(p),
       onPinsChange: (p) => options.onPinsChange?.(p),
+      onIdleTap: (x, y) => {
+        if (!options.onComponentPick || !result?.meshes.some((m) => m.componentId !== undefined)) return;
+        const hit = measure.meshAt(x, y);
+        if (!hit) options.onComponentPick(null);
+        else if (hit.componentId !== undefined) options.onComponentPick(hit.componentId);
+      },
     },
   );
   if (options.formatDimension) measure.format = options.formatDimension;
 
   let cubeLabels = options.viewCubeLabels ?? defaultViewCubeLabels;
   let cubeColors = options.viewCubeColors ?? {};
-  const makeCube = () => new SwViewCube(cubeLabels, { ...viewCubeColorsFromCss(container), ...cubeColors });
+  const makeCube = () => {
+    const c = new SwViewCube(cubeLabels, { ...viewCubeColorsFromCss(container), ...cubeColors });
+    c.onHoverChange = () => requestRender();
+    return c;
+  };
   let cube: SwViewCube | null = options.viewCube ? makeCube() : null;
 
   // ---------- camera animation ----------
   let anim: { from: THREE.Vector3; to: THREE.Vector3; t0: THREE.Vector3; t1: THREE.Vector3; d0: number; d1: number; start: number } | null = null;
   const ANIM_MS = 400;
 
-  const fitDistance = () => {
-    if (!model || !box) return camera.position.distanceTo(controls.target);
-    const maxDim = Math.max(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) || 1;
-    return maxDim * 1.5 * Math.sqrt(3);
+  /** Same distance as `fitCamera`. */
+  const fitDistance = (b: THREE.Box3) => (Math.max(...b.getSize(new THREE.Vector3()).toArray()) || 1) * 1.5 * Math.sqrt(3);
+
+  /** What fitting the model shows: the visible components, or all when none is visible. */
+  const fitBox = (): THREE.Box3 | null => {
+    if (!model || !box) return null;
+    const all = new THREE.Box3(new THREE.Vector3(...box.min), new THREE.Vector3(...box.max));
+    if (model.children.every((o) => o.visible)) return all;
+    return visibleBox(model) ?? all;
   };
 
-  const setView: SwViewer["setView"] = (view, opts = {}) => {
-    if (!model || !box) return;
-    const dir = safeDir(new THREE.Vector3(...(typeof view === "string" ? VIEW_DIRECTIONS[view] : view)));
-    const fit = opts.fit ?? true;
-    const center = new THREE.Vector3((box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2);
+  /** Ends damping still under way, so it neither shifts an animation's end nor drifts on later. */
+  const stopInertia = () => {
+    const position = camera.position.clone();
+    const target = controls.target.clone();
+    const factor = controls.dampingFactor;
+    controls.dampingFactor = 1;
+    controls.update();
+    controls.dampingFactor = factor;
+    camera.position.copy(position);
+    controls.target.copy(target);
+  };
+
+  /** Turns the camera to `dir` (from the target to the camera), fitting `fit` when given. */
+  const moveCamera = (dir: THREE.Vector3, fit: THREE.Box3 | null, animate = true) => {
+    stopInertia();
     const from = camera.position.clone().sub(controls.target);
-    const d0 = from.length() || fitDistance();
+    const d0 = from.length() || fitDistance(fit ?? new THREE.Box3());
     camera.up.set(0, 1, 0);
     anim = {
       from: from.normalize(),
-      to: dir,
+      to: safeDir(dir),
       t0: controls.target.clone(),
-      t1: fit ? center : controls.target.clone(),
+      t1: fit ? fit.getCenter(new THREE.Vector3()) : controls.target.clone(),
       d0,
-      d1: fit ? fitDistance() : d0,
+      d1: fit ? fitDistance(fit) : d0,
       start: performance.now(),
     };
-    if (opts.animate === false) stepAnim(anim.start + ANIM_MS);
+    if (!animate) stepAnim(anim.start + ANIM_MS);
+    requestRender();
+  };
+
+  const setView: SwViewer["setView"] = (view, opts = {}) => {
+    const fit = fitBox();
+    if (!fit) return;
+    const dir = new THREE.Vector3(...(typeof view === "string" ? VIEW_DIRECTIONS[view] : view));
+    moveCamera(dir, (opts.fit ?? true) ? fit : null, opts.animate);
   };
 
   const stepAnim = (now: number) => {
     if (!anim) return;
-    const t = Math.min(1, (now - anim.start) / ANIM_MS);
+    // The frame time can lie before the start.
+    const t = Math.min(1, Math.max(0, (now - anim.start) / ANIM_MS));
     const e = t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
     const q = new THREE.Quaternion().setFromUnitVectors(anim.from, anim.to);
     const dir = anim.from.clone().applyQuaternion(new THREE.Quaternion().slerp(q, e));
@@ -271,56 +360,135 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
     const dist = anim.d0 + (anim.d1 - anim.d0) * e;
     controls.target.copy(target);
     camera.position.copy(target).add(safeDir(dir).multiplyScalar(dist));
-    const maxDim = box ? Math.max(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) || 1 : 1;
-    camera.near = maxDim * 0.01;
-    camera.far = maxDim * 100;
-    camera.updateProjectionMatrix();
     camera.lookAt(target);
     if (t >= 1) anim = null;
   };
 
-  // ---------- resize and loop ----------
-  const resize = () => {
-    const w = container.clientWidth;
-    const h = container.clientHeight;
-    if (!w || !h) return;
-    renderer.setSize(w, h);
-    labelRenderer.setSize(w, h);
-    camera.aspect = w / h;
+  // ---------- rendering on demand ----------
+  /** Sets near and far for the current camera position. */
+  const updateClipRange = () => {
+    if (!sphere) return;
+    const { near, far } = clipRange(
+      camera.position.distanceTo(sphere.center),
+      sphere.radius,
+      camera.position.distanceTo(controls.target),
+    );
+    if (near === camera.near && far === camera.far) return;
+    camera.near = near;
+    camera.far = far;
     camera.updateProjectionMatrix();
   };
-  const observer = new ResizeObserver(resize);
-  observer.observe(container);
-  resize();
 
-  renderer.setAnimationLoop((now) => {
-    if (anim) stepAnim(now);
+  let dragging = false;
+  /** Advances the damping; true while the camera still moves visibly. */
+  const updateControls = () => {
+    const position = camera.position.clone();
+    const target = controls.target.clone();
     controls.update();
+    const moved = position.distanceTo(camera.position) + target.distanceTo(controls.target);
+    // A drag may move less than this per frame, so it must not lose its damping.
+    if (dragging || moved > 1e-5 * camera.position.distanceTo(controls.target)) return true;
+    stopInertia();
+    return false;
+  };
+
+  const renderScene = () => {
+    updateClipRange();
     renderer.render(scene, camera);
     labelRenderer.render(scene, camera);
+  };
+
+  const frames = new SwFrameScheduler((now) => {
+    if (contourDue) computeContours();
+    if (anim) stepAnim(now);
+    const moving = updateControls();
+    renderScene();
     if (cube && model) cube.render(renderer, camera, controls.target);
     if (firstFramePending) {
       firstFramePending = false;
       options.onFirstFrame?.();
     }
+    return moving || anim !== null;
+  });
+  const requestRender = frames.request;
+  controls.addEventListener("change", requestRender);
+  // Orbiting, panning or zooming takes over from a camera animation.
+  controls.addEventListener("start", () => {
+    anim = null;
+    dragging = true;
+    requestRender();
+  });
+  controls.addEventListener("end", () => {
+    dragging = false;
   });
 
-  // ---------- view cube and double click, before OrbitControls sees the events ----------
-  const listeners: [EventTarget, string, EventListener, boolean][] = [];
+  // ---------- resize ----------
+  let size = [0, 0, 0];
+  const resize = () => {
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    const ratio = pixelRatio();
+    if (!w || !h) return;
+    if (w === size[0] && h === size[1] && ratio === size[2]) {
+      // Perhaps shown again after having been hidden.
+      requestRender();
+      return;
+    }
+    size = [w, h, ratio];
+    renderer.setPixelRatio(ratio);
+    renderer.setSize(w, h);
+    labelRenderer.setSize(w, h);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    // Resizing blanks the canvas; draw before the browser shows that.
+    frames.flush(performance.now());
+  };
+  const observer = new ResizeObserver(resize);
+  observer.observe(container);
+  resize();
+
+  // ---------- events ----------
+  const cleanup: (() => void)[] = [];
   const listen = <E extends Event>(target: EventTarget, type: string, fn: (ev: E) => void, capture = false) => {
     target.addEventListener(type, fn as EventListener, capture);
-    listeners.push([target, type, fn as EventListener, capture]);
+    cleanup.push(() => target.removeEventListener(type, fn as EventListener, capture));
   };
+  if (view) {
+    // Moving to a screen with another pixel ratio resizes nothing.
+    let query: MediaQueryList | undefined;
+    const watch = () => {
+      query?.removeEventListener("change", onRatio);
+      query = view.matchMedia?.(`(resolution: ${view.devicePixelRatio}dppx)`);
+      query?.addEventListener("change", onRatio);
+    };
+    const onRatio = () => {
+      watch();
+      resize();
+    };
+    watch();
+    cleanup.push(() => query?.removeEventListener("change", onRatio));
+    // Back from the background or the back/forward cache.
+    listen(container.ownerDocument, "visibilitychange", requestRender);
+    listen(view, "pageshow", requestRender);
+  }
+  // After three's own handler, which sets up the context again but forgets the clear color.
+  listen(canvas, "webglcontextrestored", () => {
+    renderer.setClearColor(background, 1);
+    requestRender();
+  });
   const onCube = (ev: PointerEvent | MouseEvent) =>
     !!cube && !!model && ev.target === canvas && cube.contains(ev.clientX, ev.clientY, canvas.getBoundingClientRect());
-  let cubeDown = false;
+  // View cube and double click, before OrbitControls sees the events.
+  let cubePointer: number | null = null;
   listen<PointerEvent>(
     container,
     "pointerdown",
     (ev) => {
       canvas.focus({ preventScroll: true });
-      cubeDown = onCube(ev);
-      if (cubeDown) ev.stopPropagation();
+      // A second finger on the cube belongs to a pinch.
+      if (!ev.isPrimary || !onCube(ev)) return;
+      ev.stopPropagation();
+      cubePointer = ev.button === 0 ? ev.pointerId : null;
     },
     true,
   );
@@ -328,8 +496,8 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
     container,
     "pointerup",
     (ev) => {
-      if (!cubeDown) return;
-      cubeDown = false;
+      if (ev.pointerId !== cubePointer) return;
+      cubePointer = null;
       ev.stopPropagation();
       const dir = cube?.hit(ev.clientX, ev.clientY, canvas.getBoundingClientRect());
       if (dir) setView(dir);
@@ -340,15 +508,18 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
     container,
     "pointermove",
     (ev) => {
-      if (!cube || !model || ev.buttons) return;
+      if (!cube || !model || ev.buttons || !ev.isPrimary) return;
       const on = cube.hover(ev.clientX, ev.clientY, canvas.getBoundingClientRect());
       if (onCube(ev)) {
         ev.stopPropagation();
+        measure.clearHover();
         canvas.style.cursor = on ? "pointer" : "";
       }
     },
     true,
   );
+  listen<PointerEvent>(container, "pointercancel", () => (cubePointer = null), true);
+  listen<PointerEvent>(canvas, "pointerleave", () => cube?.clearHover());
   listen<MouseEvent>(canvas, "dblclick", (ev) => {
     if (!model || onCube(ev) || measure.picking) return;
     const h = measure.pickAt(ev.clientX, ev.clientY, "face");
@@ -373,17 +544,34 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
     }
     measure.pruneHidden();
     if (section.active) scheduleContours();
+    requestRender();
   };
 
   const applyColors = () => {
     if (!model) return;
     applyPartColors(model, colorMode === "part" && result ? partColors(result.components, result.meshes) : null);
+    requestRender();
+  };
+
+  /** Display mode, edges and selection; `plain` puts the model's own materials back. */
+  const applyDisplayState = (plain = false) => {
+    if (!model) return;
+    applyDisplay(model, {
+      mode: displayMode,
+      edges: edgesVisible,
+      background,
+      ...(plain ? {} : { selected, selectedEdges }),
+    });
+    section.syncMaterials();
+    requestRender();
   };
 
   const clearModel = () => {
     measure.reset();
     section.setModel(null);
+    requestRender();
     if (!model) return;
+    applyDisplayState(true);
     scene.remove(model);
     disposeObject(model);
     model = null;
@@ -394,6 +582,16 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
     group.updateMatrixWorld(true);
     const b = new THREE.Box3().setFromObject(group);
     return { min: b.min.toArray() as Vec3, max: b.max.toArray() as Vec3 };
+  };
+
+  const fitModel = () => {
+    const fit = fitBox();
+    if (!fit) return;
+    stopInertia();
+    anim = null;
+    camera.up.set(0, 1, 0);
+    fitCamera(camera, fit, controls);
+    requestRender();
   };
 
   return {
@@ -408,36 +606,66 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
       firstFramePending = false;
       result = next;
       box = null;
+      sphere = null;
+      selected = null;
+      contourMs = undefined;
+      triangles = next?.meshes.reduce((n, m) => n + m.indices.length / 3, 0) ?? 0;
       components = next?.components;
       parents = componentParents(components);
       hidden = new Set(initialHiddenComponents(next));
       if (!next?.meshes.length) return null;
       model = buildSwGroup(next.meshes);
-      setEdgesVisible(model, edgesVisible);
       scene.add(model);
+      model.updateMatrixWorld(true);
       box = modelBox(next, model);
+      // Saved stats and geometry should agree; the depth range covers both.
+      sphere = new THREE.Box3(new THREE.Vector3(...box.min), new THREE.Vector3(...box.max))
+        .union(visibleBox(model) ?? new THREE.Box3())
+        .getBoundingSphere(new THREE.Sphere());
       applyColors();
       applyVisibility();
       section.setModel(model, box);
+      applyDisplayState();
       if (section.active) scheduleContours();
-      anim = null;
-      camera.up.set(0, 1, 0);
-      fitCamera(camera, model, controls);
+      fitModel();
       firstFramePending = true;
       return model;
     },
-    resetView() {
+    requestRender,
+    resetView: fitModel,
+    fitSelection(opts = {}) {
       if (!model) return;
-      anim = null;
-      camera.up.set(0, 1, 0);
-      fitCamera(camera, model, controls);
+      const ids = selected;
+      const fit = (ids && visibleBox(model, (id) => id !== undefined && ids.has(id))) ?? fitBox();
+      if (fit) moveCamera(camera.position.clone().sub(controls.target), fit, opts.animate);
     },
     setBackground(color) {
+      background = color;
       renderer.setClearColor(color, 1);
+      applyDisplayState();
+      requestRender();
+    },
+    setDisplayMode(mode) {
+      displayMode = mode;
+      applyDisplayState();
+    },
+    setSelectedComponent(id) {
+      selected = id === null ? null : new Set(componentSubtree(components, id));
+      applyDisplayState();
+    },
+    async screenshot() {
+      if (renderer.getContext().isContextLost()) throw new Error("screenshot: no WebGL context");
+      measure.clearHover();
+      if (contourDue) computeContours();
+      renderScene();
+      const image = composeScreenshot(canvas, labelRenderer.domElement);
+      // Bring the cube back before the browser shows the frame without it.
+      frames.flush(performance.now());
+      return canvasPng(image);
     },
     setEdgesVisible(visible) {
       edgesVisible = visible;
-      if (model) setEdgesVisible(model, visible);
+      applyDisplayState();
     },
     setComponentVisible(id, visible) {
       hidden = new Set(setComponentHidden(components, [...hidden], id, visible));
@@ -455,7 +683,7 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
     setSection(spec) {
       section.set(spec);
       measure.clearSelection();
-      if (spec) scheduleContours();
+      scheduleContours();
     },
     getSection: () => section.current,
     getBox: () => (box ? { min: [...box.min], max: [...box.max] } : null),
@@ -497,13 +725,15 @@ export const createSwViewer = (container: HTMLElement, options: SwViewerOptions 
       if (labels) cubeLabels = labels;
       if (colors) cubeColors = colors;
       cube = visible ? makeCube() : null;
+      requestRender();
     },
     dispose() {
       observer.disconnect();
-      renderer.setAnimationLoop(null);
-      cancelAnimationFrame(contourRaf);
-      for (const [t, type, fn, capture] of listeners) t.removeEventListener(type, fn, capture);
+      frames.dispose();
+      clearTimeout(contourTimer);
+      for (const f of cleanup) f();
       clearModel();
+      selectedEdges.dispose();
       measure.dispose();
       section.dispose();
       cube?.dispose();

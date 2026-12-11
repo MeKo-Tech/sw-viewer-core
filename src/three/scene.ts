@@ -74,6 +74,9 @@ class TupleCache<T> {
   }
 }
 
+/** Colours in files are sRGB; three.js computes in linear colour. */
+const fileColor = (c: Rgb) => new THREE.Color().setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace);
+
 const buildGeometry = (m: SwMesh, baseColor: THREE.Color, vertexColors: boolean) => {
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(m.positions, 3));
@@ -93,8 +96,9 @@ const buildGeometry = (m: SwMesh, baseColor: THREE.Color, vertexColors: boolean)
     }
     for (const { start, count, color } of m.faceRanges) {
       if (!color) continue;
+      const rgb = fileColor(color).toArray();
       for (let i = start; i < start + count; i++) {
-        colors.set(color, 3 * m.indices[i]);
+        colors.set(rgb, 3 * m.indices[i]);
       }
     }
     g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
@@ -121,7 +125,7 @@ export const buildSwGroup = (meshes: SwMesh[], options: SwGroupOptions = {}): TH
   const triFaces = new TupleCache<Int32Array>();
   const edgeGeometries = new TupleCache<{ geometry: THREE.BufferGeometry; segEdge: Int32Array }>();
   meshes.forEach((m, swIndex) => {
-    const baseColor = m.color ? new THREE.Color(...m.color) : new THREE.Color(DEFAULT_COLOR);
+    const baseColor = m.color ? fileColor(m.color) : new THREE.Color(DEFAULT_COLOR);
     const vertexColors = m.faceRanges?.some((range) => range.color) ?? false;
     // The colour attribute bakes in the base colour; without it the colour lives in the material.
     const colorKey = vertexColors ? `${baseColor.r},${baseColor.g},${baseColor.b}` : "";
@@ -159,6 +163,9 @@ export const buildSwGroup = (meshes: SwMesh[], options: SwGroupOptions = {}): TH
       const lines = new THREE.LineSegments(shared.geometry, edgeMaterial);
       edgeMaterialUsed = true;
       lines.name = "edges";
+      // After all faces: wireframe faces only write depth, so edges drawn before them would
+      // show through. Before the section's stencil pass (1).
+      lines.renderOrder = 0.5;
       const edgeData: SwEdgeUserData = { swEdges: true, segEdge: shared.segEdge };
       lines.userData = edgeData;
       mesh.add(lines);
@@ -207,10 +214,15 @@ export interface CameraTarget {
   update(): unknown;
 }
 
-/** Points `camera` at `obj` from an isometric direction and sizes near/far to it. */
-export const fitCamera = (camera: THREE.PerspectiveCamera, obj: THREE.Object3D, controls?: CameraTarget) => {
-  obj.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(obj);
+/** Points `camera` at `obj` (or a box) from an isometric direction and sizes near/far to it. */
+export const fitCamera = (camera: THREE.PerspectiveCamera, obj: THREE.Object3D | THREE.Box3, controls?: CameraTarget) => {
+  let box: THREE.Box3;
+  if (obj instanceof THREE.Box3) {
+    box = obj;
+  } else {
+    obj.updateMatrixWorld(true);
+    box = new THREE.Box3().setFromObject(obj);
+  }
   const center = box.getCenter(new THREE.Vector3());
   const maxDim = Math.max(...box.getSize(new THREE.Vector3()).toArray()) || 1;
   camera.near = maxDim * 0.01;

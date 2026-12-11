@@ -20,6 +20,8 @@ import {
 } from "./measureModel.ts";
 import { type SwEdgeUserData, type SwMeshUserData, swMeshData } from "./scene.ts";
 import type { SwSectionView } from "./section.ts";
+import { nearestHit } from "./raycast.ts";
+import { SwTapTracker } from "./tap.ts";
 
 const SEL = 0x3d8bfd;
 const HOVER = 0x7fb2ff;
@@ -41,12 +43,16 @@ export interface SwMeasureHost {
   section: SwSectionView;
   model(): THREE.Group | null;
   edgesVisible(): boolean;
+  /** Called after everything that changes the picture. */
+  requestRender?(): void;
 }
 
 export interface SwMeasureCallbacks {
   onMeasure?: (m: SwMeasurement | null) => void;
   onSelect?: (picks: SwViewerPick[]) => void;
   onPinsChange?: (pins: SwPinnedMeasurement[]) => void;
+  /** A tap or click while neither measuring nor a section pick is on. */
+  onIdleTap?: (clientX: number, clientY: number) => void;
 }
 
 interface SnapSet {
@@ -131,7 +137,7 @@ export class SwMeasureTool {
   private readonly snapMarker: CSS2DObject;
   private hoverKey = "";
   private sectionPick: { kind: "face" | "cylinder"; resolve: (h: Hit | null) => void } | null = null;
-  private downAt: [number, number] | null = null;
+  private readonly taps = new SwTapTracker();
   private moveRaf = 0;
   private lastMove: PointerEvent | null = null;
   private readonly cleanup: (() => void)[] = [];
@@ -155,17 +161,14 @@ export class SwMeasureTool {
       c.addEventListener(type, fn as EventListener);
       this.cleanup.push(() => c.removeEventListener(type, fn as EventListener));
     };
-    on("pointerdown", (ev) => {
-      this.downAt = [ev.clientX, ev.clientY];
-    });
+    on("pointerdown", (ev) => this.taps.down(ev));
     on("pointerup", (ev) => {
-      const d = this.downAt;
-      this.downAt = null;
-      if (!d || ev.button !== 0 || Math.hypot(ev.clientX - d[0], ev.clientY - d[1]) > 4) return;
-      this.click(ev);
+      if (this.taps.up(ev)) this.click(ev);
     });
+    on("pointercancel", () => this.taps.cancel());
     on("pointermove", (ev) => {
-      if (ev.buttons) return;
+      this.taps.move(ev);
+      if (ev.buttons || !ev.isPrimary) return;
       this.lastMove = ev;
       if (!this.moveRaf) {
         this.moveRaf = requestAnimationFrame(() => {
@@ -174,7 +177,7 @@ export class SwMeasureTool {
         });
       }
     });
-    on("pointerleave", () => this.setHover(null));
+    on("pointerleave", () => this.clearHover());
     on("keydown", (ev) => {
       if (ev.key === "Escape") {
         if (this.sectionPick) this.cancelSectionPick();
@@ -191,6 +194,12 @@ export class SwMeasureTool {
     if (mode === this.mode) return;
     this.mode = mode;
     this.clearSelection();
+    this.setHover(null);
+  }
+
+  /** Drops the hover highlight, also one still due for the last pointer move. */
+  clearHover() {
+    this.lastMove = null;
     this.setHover(null);
   }
 
@@ -231,16 +240,26 @@ export class SwMeasureTool {
     return s;
   }
 
+  /** The nearest visible face under the cursor; leaves the raycaster on the cursor ray. */
+  private faceHit(clientX: number, clientY: number, meshes: THREE.Mesh[]) {
+    this.raycaster.setFromCamera(this.ndc(clientX, clientY), this.host.camera);
+    return nearestHit(this.raycaster, meshes, (p) => !this.host.section.isClipped(p));
+  }
+
+  /** The source data of the mesh under the cursor. */
+  meshAt(clientX: number, clientY: number): SwMeshUserData | null {
+    const hit = this.faceHit(clientX, clientY, this.visibleMeshes());
+    return (hit && swMeshData(hit.object)) ?? null;
+  }
+
   /** The element under the cursor, filtered by `mode` (`angle` picks like `auto`). */
   pickAt(clientX: number, clientY: number, mode: SwMeasureMode = this.mode ?? "auto", snap = true): Hit | null {
     if (mode === "angle") mode = "auto";
     const meshes = this.visibleMeshes();
     if (!meshes.length) return null;
-    const { camera, section } = this.host;
-    const ndc = this.ndc(clientX, clientY);
+    const { section } = this.host;
     const ray = this.raycaster;
-    ray.setFromCamera(ndc, camera);
-    const fh = ray.intersectObjects(meshes, false).find((h) => !section.isClipped(h.point));
+    const fh = this.faceHit(clientX, clientY, meshes);
     const wpp = this.worldPerPixel(fh?.distance);
 
     if (snap && (mode === "auto" || mode === "point")) {
@@ -300,7 +319,15 @@ export class SwMeasureTool {
         const data = swMeshData(owner)!;
         const face = data.triFace[fh.faceIndex ?? -1] ?? -1;
         if (face >= 0 && data.swMesh.faces?.[face]) {
-          return { pick: this.withOwner({ kind: "face", mesh: data.swMesh, face }, owner, data), object: owner };
+          const { featureId, seedFeatureId } = data.swMesh.faceRanges?.[face] ?? {};
+          const pick: SwViewerPick = {
+            kind: "face",
+            mesh: data.swMesh,
+            face,
+            ...(featureId !== undefined ? { featureId } : {}),
+            ...(seedFeatureId !== undefined ? { seedFeatureId } : {}),
+          };
+          return { pick: this.withOwner(pick, owner, data), object: owner };
         }
       }
     }
@@ -377,9 +404,8 @@ export class SwMeasureTool {
       const dir = c.p.clone().sub(camera.position);
       const dist = dir.length();
       ray.set(camera.position, dir.normalize());
-      const hit = ray.intersectObjects(meshes, false).find((h) => !section.isClipped(h.point));
       const tol = Math.max(4 * this.worldPerPixel(dist), dist * 1e-4);
-      if (hit && hit.distance < dist - tol) continue;
+      if (nearestHit(ray, meshes, (q) => !section.isClipped(q), dist - tol)) continue;
       return {
         pick: {
           kind: "point",
@@ -401,7 +427,10 @@ export class SwMeasureTool {
       if (h && h.pick.kind !== "point") this.sectionPick.resolve(h);
       return;
     }
-    if (!this.mode) return;
+    if (!this.mode) {
+      this.callbacks.onIdleTap?.(ev.clientX, ev.clientY);
+      return;
+    }
     const h = this.pickAt(ev.clientX, ev.clientY);
     if (!h) {
       this.clearSelection();
@@ -470,6 +499,7 @@ export class SwMeasureTool {
     }
     this.current = m;
     if (m) for (const d of m.dimensions) this.overlay.add(this.drawDimension(d));
+    this.host.requestRender?.();
     this.callbacks.onSelect?.(this.picks);
     this.callbacks.onMeasure?.(m);
   }
@@ -637,6 +667,7 @@ export class SwMeasureTool {
     this.host.canvas.style.cursor = !p ? "" : p.kind === "face" ? "pointer" : "crosshair";
     if (key === this.hoverKey) return;
     this.hoverKey = key;
+    this.host.requestRender?.();
     clearGroup(this.hover);
     this.snapMarker.visible = false;
     if (!p) return;
@@ -679,6 +710,7 @@ export class SwMeasureTool {
     if (i < 0) return;
     disposeOverlay(this.pins[i].group);
     this.pins.splice(i, 1);
+    this.host.requestRender?.();
     this.callbacks.onPinsChange?.(this.pinList);
   }
 
@@ -687,7 +719,9 @@ export class SwMeasureTool {
     for (const p of this.pins) disposeOverlay(p.group);
     this.pins = [];
     this.nextPin = 1;
-    if (had) this.callbacks.onPinsChange?.([]);
+    if (!had) return;
+    this.host.requestRender?.();
+    this.callbacks.onPinsChange?.([]);
   }
 
   dispose() {

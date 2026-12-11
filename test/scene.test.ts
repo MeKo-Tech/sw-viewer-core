@@ -102,9 +102,27 @@ test("colored face ranges become vertex colors over a white material", () => {
   const colors = m.geometry.getAttribute("color") as THREE.BufferAttribute;
   assert.ok(colors);
   assert.equal(colors.count, 4);
-  const baseLinear = new THREE.Color(...base);
+  const baseLinear = new THREE.Color().setRGB(...base, THREE.SRGBColorSpace);
   assertRgbClose(rgbAt(colors, 1), [baseLinear.r, baseLinear.g, baseLinear.b]);
   for (const v of [0, 2, 3]) assertRgbClose(rgbAt(colors, v), [0, 1, 0]);
+});
+
+test("file colors are sRGB, also in vertex colors", () => {
+  const rgb: [number, number, number] = [0x80 / 255, 0x40 / 255, 0xc0 / 255];
+  const [plain, ranges] = meshes(buildSwGroup([quad({ color: rgb }), quad({ faceRanges: [{ start: 0, count: 6, color: rgb }] })]));
+  // getHex() converts back to sRGB.
+  assert.equal(plain.material.color.getHex(), 0x8040c0);
+  const at = rgbAt(ranges.geometry.getAttribute("color") as THREE.BufferAttribute, 3);
+  assert.equal(new THREE.Color(...at).getHex(), 0x8040c0);
+});
+
+test("fitCamera accepts a box", () => {
+  const a = new THREE.PerspectiveCamera();
+  const b = new THREE.PerspectiveCamera();
+  const group = buildSwGroup([cube(40)]);
+  fitCamera(a, group);
+  fitCamera(b, new THREE.Box3(new THREE.Vector3(-20, -20, -20), new THREE.Vector3(20, 20, 20)));
+  assert.ok(a.position.distanceTo(b.position) < 1e-6);
 });
 
 test("face ranges without any color produce no color attribute", () => {
