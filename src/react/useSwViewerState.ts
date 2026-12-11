@@ -123,8 +123,8 @@ export interface SwViewerState {
   /** The 3D model is on screen: it has meshes and no sheet is shown. Gates the 3D tools. */
   modelTools: boolean;
   /**
-   * The first frame of the current result was drawn, or it has nothing to draw (sheets
-   * or thumbnail only). False while there is no result, and when WebGL failed.
+   * The first frame of the current result was drawn, or none is needed (a sheet or the
+   * thumbnail is shown). False while there is no result, and when WebGL failed.
    */
   ready: boolean;
   /**
@@ -221,8 +221,8 @@ const modelState = (result: SwParseResult | null): ModelState => ({
   search: "",
   measurement: null,
   pins: [],
-  // A drawing without a 3D model opens on its first sheet.
-  sheet: result && !result.meshes.length && result.sheets?.length ? 0 : null,
+  // A drawing opens on its first sheet, also when it has a 3D model.
+  sheet: result?.sheets?.length ? 0 : null,
   largeFailed: false,
   frame: false,
 });
@@ -310,7 +310,7 @@ export function useSwViewerState(result: SwParseResult | null, options: UseSwVie
   // Sheets need no WebGL.
   const sheet = model.sheet ?? (failed && sheets?.length ? 0 : null);
   const modelTools = hasModel && !failed && sheet === null;
-  const ready = !!result && (!hasModel || model.frame);
+  const ready = !!result && (!hasModel || model.frame || sheet !== null);
   const sectionOpen = modelTools && model.sectionOpen;
   const selectable = useMemo(() => hasComponents(result), [result]);
   const hasSelection = useMemo(() => canIsolate(result, model.selected), [result, model.selected]);

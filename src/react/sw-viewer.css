@@ -230,6 +230,7 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
+  min-width: var(--sw-control-size, auto);
   min-height: var(--sw-control-size, auto);
   box-sizing: border-box;
 }

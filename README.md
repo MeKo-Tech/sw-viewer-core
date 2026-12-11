@@ -146,7 +146,8 @@ More props:
   `formatDimension`/`formatValue`, `background`, `viewerOptions`, `onResult`, `onError`, `onReady`, `onFirstFrame`,
   `onMeasure`, `timeoutMs`, `startTimeoutMs`.
 
-While a drawing sheet is shown, the 3D tools (edges, colour by part, measure,
+A drawing opens on its first sheet. If it also has a 3D model, the toolbar switches
+between the two. While a sheet is shown, the 3D tools (edges, colour by part, measure,
 section, views) leave the toolbar. The sheet zooms with wheel, pinch, double tap and
 buttons.
 
@@ -311,7 +312,7 @@ the orientation cube:
 | `--sw-border-hover`, `--sw-hover-bg`, `--sw-hover-fg` | button hover (bg defaults to `--sw-bg-subtle`) |
 | `--sw-checkbox-accent`, `--sw-checkbox-size` | tree checkboxes (accent defaults to `--sw-accent`) |
 | `--sw-control-size` | minimum height of controls and rows (e.g. `44px` for touch) |
-| `--sw-radius`, `--sw-font` | corners, font shorthand (`inherit` takes the app's) |
+| `--sw-radius`, `--sw-font` | corners, font shorthand (`initial` takes the app's; `inherit` would only inherit the variable) |
 | `--sw-selected-bg`, `--sw-selected-fg` | selected component in the tree (default `--sw-accent-bg`, `--sw-fg`) |
 | `--sw-warn`, `--sw-warn-bg`, `--sw-warn-fg` | issues of the file (bg defaults to a tint of `--sw-warn`, fg to `--sw-fg`) |
 | `--sw-danger`, `--sw-overlay-bg`, `--sw-paper`, `--sw-sidebar-width` | errors, status/loading backdrop, sheet background, side bar width |
@@ -324,7 +325,7 @@ the orientation cube:
   --sw-accent: var(--primary);
   --sw-accent-bg: color-mix(in oklch, var(--primary) 15%, transparent);
   --sw-border: var(--border);
-  --sw-font: inherit;
+  --sw-font: initial; /* the app's font */
 }
 ```
 

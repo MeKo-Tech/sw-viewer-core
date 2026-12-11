@@ -12,7 +12,7 @@ import type { SwViewer as SwViewerInstance } from "../three/viewer.ts";
 import type { SwParseResult } from "../types.ts";
 import type { SwViewerAction, SwViewerActionType, SwViewerActionVia } from "./actions.ts";
 import { cx } from "./helpers.ts";
-import { type DeepPartial, defaultViewerPanelLabels, mergeLabels, type SwViewerPanelLabels } from "./labels.ts";
+import { type DeepPartial, defaultViewerPanelLabels, mergeLabels, sheetName, type SwViewerPanelLabels } from "./labels.ts";
 import { listenForEscape, usesArrowKeys } from "./panelKeys.ts";
 import { shortcutOf, shouldIgnore, TREE_SEARCH_SELECTOR } from "./shortcuts.ts";
 import { SwComponentTree } from "./SwComponentTree.tsx";
@@ -344,6 +344,16 @@ export function SwViewerPanel({
             : undefined
         }
       >
+        {s.sheetsProps?.hasModel ? (
+          <div className="sw-group" role="group" aria-label={L.sheets.title}>
+            <button type="button" className="sw-btn" aria-pressed={s.sheet === null} onClick={() => s.sheetsProps?.onSelect(null)}>
+              {L.sheets.model}
+            </button>
+            <button type="button" className="sw-btn" aria-pressed={s.sheet !== null} onClick={() => s.sheetsProps?.onSelect(s.sheet ?? 0)}>
+              {s.sheetsProps.sheets.length === 1 ? sheetName(L.sheets, s.sheetsProps.sheets[0].name, 0) : L.sheets.title}
+            </button>
+          </div>
+        ) : null}
         {toolbarExtra}
         {showToggle ? (
           <button

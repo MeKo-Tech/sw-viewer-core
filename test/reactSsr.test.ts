@@ -82,6 +82,12 @@ describe("SwViewerPanel markup", () => {
     assert.match(s, />Detail</);
   });
 
+  it("switches between the sheets and the model of a drawing in the toolbar", () => {
+    const toggle = /aria-pressed="false">3D model<\/button><button type="button" class="sw-btn" aria-pressed="true">Sheets</;
+    assert.match(html(h(SwViewerPanel, { result: { ...drawing, meshes: part().meshes }, sidebar: false })), toggle);
+    assert.doesNotMatch(html(h(SwViewerPanel, { result: drawing, sidebar: false })), /3D model/);
+  });
+
   it("offers only the given views", () => {
     const s = html(h(SwViewerPanel, { result: part(), views: [] }));
     assert.match(s, /aria-label="Fit"/);
@@ -212,6 +218,14 @@ describe("useSwViewerState", () => {
     assert.equal(s.sheetsProps?.selected, 0);
     assert.equal(s.sheetViewProps?.index, 0);
     assert.equal(s.measureProps, null);
+  });
+
+  it("a drawing with a model opens on its sheet too, without waiting for the model", () => {
+    const s = probe({ ...drawing, meshes: part().meshes });
+    assert.equal(s.sheet, 0);
+    assert.equal(s.hasModel, true);
+    assert.equal(s.modelTools, false);
+    assert.equal(s.ready, true);
   });
 
   it("an assembly gets tree props with the saved hidden components", () => {
