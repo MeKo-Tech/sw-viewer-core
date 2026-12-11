@@ -120,6 +120,7 @@ function App() {
         locale={locale}
         sidebar={sidebar}
         sidebarToggle
+        views={isTouch ? [] : undefined}
         defaultMeasureMode={isTouch ? null : "auto"}
         background={isDark ? 0x1f2937 : undefined}
         loadingOverlay={file ? <span className="spinner" role="progressbar" aria-label="Loading" /> : null}

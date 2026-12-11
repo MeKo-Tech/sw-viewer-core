@@ -77,6 +77,8 @@ export interface SwZoomImageProps {
   labels?: DeepPartial<Pick<SwSheetsLabels, "zoomIn" | "zoomOut" | "zoomReset">>;
   /** Zoomed by a button, a key or a gesture; a whole wheel or pinch gesture reports once. */
   onZoom?: (direction: SwZoomDirection, via: SwZoomVia) => void;
+  /** The browser cannot show the image. */
+  onError?: () => void;
   className?: string;
 }
 
@@ -84,7 +86,7 @@ export interface SwZoomImageProps {
  * An image filling its positioned parent: wheel, pinch and double tap zoom, dragging
  * and the arrow keys pan, plus buttons. Give it a `key` per image so each starts fitted.
  */
-export function SwZoomImage({ src, alt, labels: partial, onZoom, className }: SwZoomImageProps) {
+export function SwZoomImage({ src, alt, labels: partial, onZoom, onError, className }: SwZoomImageProps) {
   const L = mergeLabels<Pick<SwSheetsLabels, "zoomIn" | "zoomOut" | "zoomReset">>(defaultSheetsLabels, partial);
   const viewRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
@@ -97,7 +99,7 @@ export function SwZoomImage({ src, alt, labels: partial, onZoom, className }: Sw
   return (
     <div className={cx("sw-sheet-view", className)}>
       <div ref={viewRef} className="sw-sheet-canvas" data-zoomed={zoomed ? "" : undefined} tabIndex={0} role="group" aria-label={alt} {...handlers}>
-        <img ref={imgRef} src={src} alt={alt} draggable={false} style={{ transform }} />
+        <img ref={imgRef} src={src} alt={alt} draggable={false} style={{ transform }} onError={onError} />
       </div>
       <div className="sw-zoom">
         {button(L.zoomOut, scale <= 1, zoomOut, <Icon path="M5 12h14" />)}
@@ -116,13 +118,15 @@ export interface SwSheetViewProps {
   index: number;
   labels?: DeepPartial<SwSheetsLabels>;
   onZoom?: SwZoomImageProps["onZoom"];
+  /** The browser cannot show the sheet's image. */
+  onError?: SwZoomImageProps["onError"];
   className?: string;
 }
 
 /** A sheet image filling its positioned parent, e.g. over the 3D view. Renders nothing until its URL exists. */
-export function SwSheetView({ sheets, urls, index, labels: partial, onZoom, className }: SwSheetViewProps) {
+export function SwSheetView({ sheets, urls, index, labels: partial, onZoom, onError, className }: SwSheetViewProps) {
   const L = mergeLabels(defaultSheetsLabels, partial);
   const url = urls[index];
   if (!url) return null;
-  return <SwZoomImage key={url} src={url} alt={sheetName(L, sheets[index]?.name, index)} labels={L} onZoom={onZoom} className={className} />;
+  return <SwZoomImage key={url} src={url} alt={sheetName(L, sheets[index]?.name, index)} labels={L} onZoom={onZoom} onError={onError} className={className} />;
 }

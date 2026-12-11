@@ -84,7 +84,7 @@ describe("SwViewerPanel markup", () => {
 
   it("offers only the given views", () => {
     const s = html(h(SwViewerPanel, { result: part(), views: [] }));
-    assert.match(s, />Fit</);
+    assert.match(s, /aria-label="Fit"/);
     assert.doesNotMatch(s, />Front</);
   });
 
@@ -124,6 +124,13 @@ describe("SwViewerPanel 0.4 controls", () => {
     assert.doesNotMatch(html(h(SwViewerPanel, { result: part(), fullscreenButton: false })), /Full screen/);
     const s = html(h(SwViewerPanel, { result: drawing }));
     assert.doesNotMatch(s, /Save image|X-ray/);
+    assert.match(s, /Full screen/);
+  });
+
+  it("the display modes and the screenshot can be left out", () => {
+    const s = html(h(SwViewerPanel, { result: part(), displayModeButtons: false, screenshotButton: false }));
+    assert.doesNotMatch(s, /Save image|X-ray|aria-label="Display"/);
+    assert.match(s, />Edges</);
     assert.match(s, /Full screen/);
   });
 
@@ -171,17 +178,17 @@ describe("labels and locale in markup", () => {
   });
 });
 
-describe("useSwViewerState", () => {
-  const probe = (result: SwParseResult | null, opts?: Parameters<typeof useSwViewerState>[1]) => {
-    let state: ReturnType<typeof useSwViewerState> | undefined;
-    const Probe = () => {
-      state = useSwViewerState(result, opts);
-      return null;
-    };
-    html(h(Probe));
-    return state!;
+const probe = (result: SwParseResult | null, opts?: Parameters<typeof useSwViewerState>[1]) => {
+  let state: ReturnType<typeof useSwViewerState> | undefined;
+  const Probe = () => {
+    state = useSwViewerState(result, opts);
+    return null;
   };
+  html(h(Probe));
+  return state!;
+};
 
+describe("useSwViewerState", () => {
   it("a part: 3D tools on, waiting for the first frame", () => {
     const s = probe(part());
     assert.equal(s.modelTools, true);
@@ -216,6 +223,12 @@ describe("useSwViewerState", () => {
     assert.deepEqual(s.treeProps?.hidden, ["B-1"]);
     assert.ok(s.toolbarProps.onColorModeChange);
     assert.equal(count(JSON.stringify(s.viewerProps.hiddenComponents), "B-1"), 1);
+  });
+
+  it("learns of a failed viewer also where the app replaces onError", () => {
+    const { viewerProps } = probe(part());
+    assert.equal(typeof viewerProps.onFailed, "function");
+    assert.notEqual(viewerProps.onFailed, viewerProps.onError);
   });
 
   it("nothing loaded: not ready, no panels", () => {
@@ -329,5 +342,8 @@ describe("pictures instead of the model", () => {
     assert.equal(largeSheet({ ...drawing, sheets: [{ ...sheet, image: png(3000, 2000) }], previewLarge }), null);
     assert.equal(largeSheet({ ...drawing, sheets: [sheet, sheet], previewLarge }), null);
     assert.equal(largeSheet({ ...drawing, sheets: [sheet] }), null);
+    // Only the large preview has something to fall back to.
+    assert.equal(typeof probe({ ...drawing, sheets: [sheet], previewLarge }).sheetViewProps?.onError, "function");
+    assert.equal(probe({ ...drawing, sheets: [sheet] }).sheetViewProps?.onError, undefined);
   });
 });

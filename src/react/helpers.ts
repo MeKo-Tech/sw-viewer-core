@@ -50,6 +50,11 @@ export const sliderStep = (lo: number, hi: number) => (hi - lo) / 2000 || 0.01;
  */
 const USEFUL_SW =
   /^(author|autor|title|titel|título|subject|betreff|asunto|comments?|anmerkungen|comentarios|keywords|stichw.*|palabras clave|revisi.*|(bom )?part number|teilenummer|sheet scale|blattmaßstab|escala de (la )?hoja|created .*|erstell.*|last saved .*|.*speicher.*|.*guardad.*)$/i;
+/** SolidWorks' text for a part without a material, e.g. `Material <not specified>`. */
+const NO_VALUE = /^(mat\p{L}*\s*)?<\p{L}[\p{L}\s]*>$/iu;
+/** The mass as a property, saved as a bare number in whatever unit the document uses. */
+const MASS_NAME = /^(weight|mass|gewicht|masse|peso|masa)$/i;
+const BARE_NUMBER = /^[\d.,\s]+$/;
 const TECHNICAL = /^(SW_|Is(CPReArch|HideShow|Tray)|V_WorldOrientation$|Component Type$|Assembly type$|Aktive Blatt)/;
 const isUseful = (name: string) => (name.startsWith("SW-") ? USEFUL_SW.test(name.slice(3).trim()) : !TECHNICAL.test(name));
 
@@ -67,10 +72,15 @@ export const formatDateValue = (value: string, locale = "en-US") => {
 
 /**
  * Properties to show as sorted [name, value] rows: without empty values, SolidWorks
- * internals, and `SW-*` copies of a value that is listed anyway.
+ * internals, placeholders, and `SW-*` copies of a value that is listed anyway. With
+ * `massShown` also without a mass that has no unit.
  */
-export const propertyRows = (props: Record<string, string> | undefined, locale?: string): [string, string][] => {
-  const all = Object.entries(props ?? {}).filter(([k, v]) => v.trim() !== "" && isUseful(k));
+export const propertyRows = (props: Record<string, string> | undefined, locale?: string, massShown = false): [string, string][] => {
+  const all = Object.entries(props ?? {}).filter(([k, v]) => {
+    const value = v.trim();
+    if (value === "" || !isUseful(k) || NO_VALUE.test(value)) return false;
+    return !(massShown && MASS_NAME.test(k.trim()) && BARE_NUMBER.test(value));
+  });
   const plain = all.filter(([k]) => !k.startsWith("SW-"));
   const names = new Set(plain.map(([k]) => k));
   const values = new Set(plain.map(([, v]) => v.trim()));
@@ -135,24 +145,32 @@ export interface SwFeatureRow {
   depth: number;
 }
 
+/** Deeper features are listed at this level. A file can nest them without limit. */
+const MAX_FEATURE_DEPTH = 64;
+
 /** Features in tree order, each followed by the ones it contains. */
 export const featureRows = (features: readonly SwFeature[] | undefined = []): SwFeatureRow[] => {
   const byId = new Map(features.map((f) => [f.id, f]));
   const inner = new Set(features.flatMap((f) => f.children));
   const seen = new Set<number>();
   const out: SwFeatureRow[] = [];
-  const add = (feature: SwFeature, depth: number) => {
-    if (seen.has(feature.id)) return;
-    seen.add(feature.id);
-    out.push({ feature, depth });
-    for (const id of feature.children) {
-      const child = byId.get(id);
-      if (child) add(child, depth + 1);
+  // Not recursive: a long chain would overflow the stack.
+  const add = (top: SwFeature) => {
+    const stack: SwFeatureRow[] = [{ feature: top, depth: 0 }];
+    for (let row = stack.pop(); row; row = stack.pop()) {
+      const { feature, depth } = row;
+      if (seen.has(feature.id)) continue;
+      seen.add(feature.id);
+      out.push(row);
+      for (let i = feature.children.length - 1; i >= 0; i--) {
+        const child = byId.get(feature.children[i]);
+        if (child && !seen.has(child.id)) stack.push({ feature: child, depth: Math.min(depth + 1, MAX_FEATURE_DEPTH) });
+      }
     }
   };
-  for (const f of features) if (!inner.has(f.id)) add(f, 0);
+  for (const f of features) if (!inner.has(f.id)) add(f);
   // Whatever is left sits in a cycle.
-  for (const f of features) add(f, 0);
+  for (const f of features) add(f);
   return out;
 };
 

@@ -120,6 +120,29 @@ describe("component helpers", () => {
     assert.deepEqual(isolateComponents(deep, ["x", "p4", "D"]).sort(), ["A", "B", "C", "p1", "p2", "p3"]);
   });
 
+  it("isolating keeps hidden what SolidWorks saved hidden inside, but not the component itself", () => {
+    // A > h1 (hidden), B > p1, H (hidden) > (p2, p3), which the decoder then marks hidden too.
+    const h = { hidden: true };
+    const nodes = [
+      node("A", "A", {
+        kind: "assembly",
+        children: [
+          node("h1", "h1", h),
+          node("B", "B", { kind: "assembly", children: [node("p1", "p1")] }),
+          node("H", "H", { ...h, kind: "assembly", children: [node("p2", "p2", h), node("p3", "p3", h)] }),
+        ],
+      }),
+      node("G", "G", { kind: "assembly", children: [node("h2", "h2", h), node("p4", "p4", { suppressed: true })] }),
+    ];
+    assert.deepEqual(isolateComponents(nodes, ["A"]).sort(), ["G", "H", "h1", "h2", "p2", "p3"]);
+    assert.deepEqual(isolateComponents(nodes, ["h1"]).sort(), ["B", "G", "H", "h2", "p1", "p2", "p3"]);
+    assert.deepEqual(isolateComponents(nodes, ["H"]).sort(), ["B", "G", "h1", "h2", "p1"]);
+    assert.deepEqual(isolateComponents(nodes, ["p2"]).sort(), ["B", "G", "h1", "h2", "p1", "p3"]);
+    assert.deepEqual(isolateComponents(nodes, ["A", "h1"]).sort(), ["G", "H", "h2", "p2", "p3"]);
+    // Nothing else is in it.
+    assert.deepEqual(isolateComponents(nodes, ["G"]).sort(), ["A", "B", "H", "h1", "p1", "p2", "p3"]);
+  });
+
   it("isolates parts known only from the meshes", () => {
     const meshes = [{ componentId: "p1" }, { componentId: "stem" }, {}];
     assert.deepEqual(isolateComponents(deep, ["D"], meshes).sort(), ["A", "B", "C", "p1", "p2", "p3", "stem"]);

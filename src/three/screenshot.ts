@@ -28,7 +28,9 @@ export const composeScreenshot = (canvas: HTMLCanvasElement, overlay: HTMLElemen
     const css = doc.defaultView!.getComputedStyle(el);
     const radius = Math.min(r.width / 2, r.height / 2, css.borderRadius.endsWith("%") ? Infinity : Number.parseFloat(css.borderRadius) || 0);
     g.beginPath();
-    g.roundRect(x, y, r.width, r.height, radius);
+    // Safari before 16 has no roundRect.
+    if (typeof g.roundRect === "function") g.roundRect(x, y, r.width, r.height, radius);
+    else g.rect(x, y, r.width, r.height);
     g.fillStyle = css.backgroundColor;
     g.fill();
     const border = Number.parseFloat(css.borderTopWidth) || 0;
