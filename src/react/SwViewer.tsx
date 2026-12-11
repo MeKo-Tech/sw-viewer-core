@@ -15,7 +15,7 @@ import {
   type SwViewer as SwViewerInstance,
   type SwViewerOptions,
 } from "../three/viewer.ts";
-import type { SwParseResult } from "../types.ts";
+import type { SwDisplayMode, SwParseResult } from "../types.ts";
 import { idSetKey, sectionKey } from "./helpers.ts";
 import { type SwSource, useSwParse } from "./useSwParse.ts";
 
@@ -32,6 +32,8 @@ export interface SwViewerProps extends DivAttributes {
   /** Already parsed result; takes precedence over `source`. */
   result?: SwParseResult | null;
   timeoutMs?: number;
+  /** Limit for the worker to load (default 60 s). */
+  startTimeoutMs?: number;
   /** Clear color, default white. */
   background?: ColorRepresentation;
   onResult?: (result: SwParseResult) => void;
@@ -49,6 +51,8 @@ export interface SwViewerProps extends DivAttributes {
   edges?: boolean;
   /** `file` (default): file colours; `part`: one colour per part file. */
   colorMode?: SwColorMode;
+  /** `shaded` (default), `xray` or `wireframe`. */
+  displayMode?: SwDisplayMode;
   /** Section plane, or null/undefined for none. */
   section?: SwSectionSpec | null;
   /** Measure pick filter; null/undefined turns measuring off. */
@@ -58,6 +62,13 @@ export interface SwViewerProps extends DivAttributes {
    * SolidWorks saved as hidden; see `initialHiddenComponents`.
    */
   hiddenComponents?: readonly string[];
+  /** Highlighted component (controlled), null for none. */
+  selectedComponent?: string | null;
+  /**
+   * A tap or click on a component while measuring is off, null for empty space. Only
+   * reports: pass the id back as `selectedComponent`.
+   */
+  onComponentPick?: (id: string | null) => void;
   /** Orientation cube in the top-right corner (default false). */
   viewCube?: boolean;
   /** Texts on the cube faces (default English). */
@@ -98,6 +109,7 @@ export function SwViewer({
   createWorker,
   result = null,
   timeoutMs,
+  startTimeoutMs,
   background = 0xffffff,
   onResult,
   onError,
@@ -107,9 +119,12 @@ export function SwViewer({
   preview = true,
   edges = true,
   colorMode = "file",
+  displayMode = "shaded",
   section = null,
   measureMode = null,
   hiddenComponents,
+  selectedComponent,
+  onComponentPick,
   viewCube = false,
   viewCubeLabels,
   viewCubeColors,
@@ -126,7 +141,7 @@ export function SwViewer({
     throw new Error("SwViewer: createWorker is required when source is set");
   }
 
-  const parse = useSwParse(result ? null : source, createWorker ?? missingWorker, { timeoutMs });
+  const parse = useSwParse(result ? null : source, createWorker ?? missingWorker, { timeoutMs, startTimeoutMs });
   const effective = result ?? (parse.status === "done" ? parse.result : null);
 
   // Callbacks through refs, so inline functions neither retrigger effects nor fire twice.
@@ -137,7 +152,10 @@ export function SwViewer({
   const onMeasureRef = useRef(onMeasure);
   const onSelectRef = useRef(onSelect);
   const onPinsChangeRef = useRef(onPinsChange);
+  const onComponentPickRef = useRef(onComponentPick);
   const formatRef = useRef(formatDimension);
+  // Current state for a (re)created viewer, e.g. after a StrictMode remount.
+  const initialRef = useRef({ background, edges, colorMode, displayMode, viewCube, viewCubeLabels, viewCubeColors });
   useEffect(() => {
     onResultRef.current = onResult;
     onErrorRef.current = onError;
@@ -146,7 +164,9 @@ export function SwViewer({
     onMeasureRef.current = onMeasure;
     onSelectRef.current = onSelect;
     onPinsChangeRef.current = onPinsChange;
+    onComponentPickRef.current = onComponentPick;
     formatRef.current = formatDimension;
+    initialRef.current = { background, edges, colorMode, displayMode, viewCube, viewCubeLabels, viewCubeColors };
   });
   const notifiedRef = useRef<unknown>(null);
   useEffect(() => {
@@ -160,12 +180,8 @@ export function SwViewer({
   // always sees the viewer of the current mount (also under StrictMode remounts).
   const canvasHostRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<SwViewerInstance | null>(null);
-  const backgroundRef = useRef(background);
-  backgroundRef.current = background;
   const setupRef = useRef(viewerOptions);
-  // Current state for a (re)created viewer, e.g. after a StrictMode remount.
-  const initialRef = useRef({ edges, colorMode, viewCube, viewCubeLabels, viewCubeColors });
-  initialRef.current = { edges, colorMode, viewCube, viewCubeLabels, viewCubeColors };
+  const failedRef = useRef(false);
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
@@ -173,19 +189,22 @@ export function SwViewer({
     try {
       viewer = createSwViewer(host, {
         ...setupRef.current,
-        background: backgroundRef.current,
         ...initialRef.current,
         onFirstFrame: () => onFirstFrameRef.current?.(),
         onMeasure: (m) => onMeasureRef.current?.(m),
         onSelect: (p) => onSelectRef.current?.(p),
         onPinsChange: (p) => onPinsChangeRef.current?.(p),
+        onComponentPick: (id) => onComponentPickRef.current?.(id),
         formatDimension: (item) => (formatRef.current ?? defaultFormatDimension)(item),
       });
     } catch (err) {
       // No WebGL, or the browser's context limit: report it instead of crashing the tree.
-      onErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
+      // Once, also when StrictMode mounts twice.
+      if (!failedRef.current) onErrorRef.current?.(err instanceof Error ? err : new Error(String(err)));
+      failedRef.current = true;
       return;
     }
+    failedRef.current = false;
     viewerRef.current = viewer;
     onReadyRef.current?.(viewer);
     return () => {
@@ -207,6 +226,11 @@ export function SwViewer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hiddenKey, effective]);
 
+  // Also after a new model, which clears the selection.
+  useEffect(() => {
+    if (selectedComponent !== undefined) viewerRef.current?.setSelectedComponent(selectedComponent);
+  }, [selectedComponent, effective]);
+
   const sectionSpecKey = sectionKey(section);
   useEffect(() => {
     viewerRef.current?.setSection(section);
@@ -224,6 +248,10 @@ export function SwViewer({
   useEffect(() => {
     viewerRef.current?.setColorMode(colorMode);
   }, [colorMode]);
+
+  useEffect(() => {
+    viewerRef.current?.setDisplayMode(displayMode);
+  }, [displayMode]);
 
   // The initial cube comes from the options; later toggles and label changes go here.
   const cubeKey = `${viewCube}:${JSON.stringify(viewCubeLabels ?? null)}:${JSON.stringify(viewCubeColors ?? null)}`;

@@ -8,6 +8,7 @@ export {
   useSwParse,
 } from "./useSwParse.ts";
 export type { SwViewerAction, SwViewerActionType, SwViewerActionVia } from "./actions.ts";
+export { type SwFullscreen, useFullscreen } from "./useFullscreen.ts";
 export { type SwSidebarMode, SwViewerPanel, type SwViewerPanelProps } from "./SwViewerPanel.tsx";
 export {
   type SwViewerState,
@@ -89,6 +90,7 @@ export {
   type SwMeasureUnit,
   type SwShape,
 } from "../geometry/measure.ts";
+export type { SwPreviewImage } from "../preview.ts";
 export { issueText, SW_ISSUE_CODES } from "../issues.ts";
 export type {
   SwComponentNode,
