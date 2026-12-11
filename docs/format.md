@@ -6,6 +6,25 @@ and comparing the mesh volume with the SolidWorks reference. The audit below
 lists the additional parts and assemblies inspected. The parser uses first-party
 format research and code.
 
+## File versions
+
+The number `n` in the entry name `_MO_VERSION_<n>` says which SolidWorks wrote the file.
+It is not a release year:
+
+| `n` | Container | Seen in |
+| ---: | --- | --- |
+| 4700 | OLE2 | 25 parts from SolidWorks 2011 |
+| 7000 | OLE2 | 1 part |
+| 15000 | ZIP-like | 13 parts of `testdaten`, last saved September 2022 to May 2023 |
+| 17000 | ZIP-like | 6 parts (Mechanical Clamp, below) |
+| 19000 | ZIP-like | 15 parts of `testdaten` and the CAD-Viewer-Projekt files, last saved 2026 |
+
+So the samples only show that the container changed somewhere between 7000 and 15000.
+"2015 and later" and "2014 and earlier" below are names for the two containers.
+
+The display lists have their own number, `_DL_VERSION_<n>`. It can be lower: 14000 in 11 of
+the 13 files stamped 15000.
+
 ## Container (SolidWorks 2015 and later)
 
 The file is a ZIP-like archive (port of our `sldcontainer.py`):
@@ -45,13 +64,16 @@ CAD-Viewer-Projekt (`src/sw.js`).
   (`Contents/DisplayLists`, `_MO_VERSION_4700/History`).
 - Every sector chain is checked for cycles and out-of-range sectors. Directory walks
   skip entries already visited.
-- Streams named `…__ZLB` are compressed and listed without the suffix. Layout:
-  constant 16-byte tag `23 1D D5 71 DA 81 48 A2 A8 58 98 B2 1B 89 EF 99`, u32
-  uncompressed size, u32 compressed size, zlib stream, then 8 zero bytes. The
-  declared size bounds the inflater, like the CRC-checked size of the ZIP path. A
-  stream without the tag falls back to raw DEFLATE or zlib, at offset 0 or after 4
-  bytes, as CAD-Viewer-Projekt does.
-- The file version comes from the `_MO_VERSION_<n>` storage (`4700` for SW 2011).
+- Streams named `…__ZLB` are compressed and listed without the suffix. Layout: the
+  16-byte tag `23 1D D5 71 DA 81 48 A2 A8 58 98 B2 1B 89 EF 99`, then blocks of u32
+  uncompressed size, u32 compressed size and a zlib stream. Each block holds 1 MiB
+  (1,048,576 bytes) of content, the last one the rest. Two zero sizes end the list; the
+  reader also accepts the end of the stream. An empty stream is the tag and the two zeros.
+  Only one sample has a stream of several blocks, a `DisplayLists` of 2,264,403 bytes in
+  three. The sizes are checked before anything is inflated, and each bounds its inflater,
+  like the CRC-checked size of the ZIP path. A stream without the tag falls back to raw
+  DEFLATE or zlib, at offset 0 or after 4 bytes, as CAD-Viewer-Projekt does.
+- The file version comes from the `_MO_VERSION_<n>` storage.
 - OLE2 parts carry `PreviewPNG`, `Contents/DisplayLists__ZLB`,
   `ThirdPtyStore/VisualStates__ZLB` and Office property sets
   (`SummaryInformation`). They do not carry the `docProps/*.xml` entries.
@@ -65,6 +87,10 @@ CAD-Viewer-Projekt (`src/sw.js`).
 | `PreviewPNG` | PNG thumbnail, the fallback when there is no mesh |
 | `ThirdPtyStore/VisualStates` | part color (first `moVisualProperties_c`, then a COLORREF `R G B 00`); textured appearances give no color, see open points |
 | `_MO_VERSION_<n>/…` | file version from the entry name |
+| `ModelStamps`, `_DL_VERSION_<n>/DLUpdateStamp` | age of the display mesh (see "Model data") |
+| `swXmlContents/KeyWords` | features and configurations |
+| `swXmlContents/Features` | active configuration of a part |
+| `swXmlContents/MATERIALTREE` | density of each material |
 | `docProps/custom.xml`, `docProps/ISolidWorksInformation.xml` | `properties`: each named `<property>`, value of its first typed child (`vt:lpstr`, `vt:i4`, …; `FPVals` skipped). Unnamed, empty and `_PID_*` entries are skipped. |
 | `docProps/core.xml` | `properties`: root children by local name (`title`, `creator`, `created`, …). On a name clash, custom wins over ISolidWorksInformation, which wins over core. |
 
@@ -79,7 +105,7 @@ layout was first worked out in MeKo's CAD-Viewer-Projekt (`src/sw.js`,
 | --- | --- |
 | `Images/Sheet_<n>` | `sheets[n].image`, PNG (640×480 in the sample) |
 | `SheetPreviews/SheetNames` | sheet names: u16 count, then one MFC Unicode CString per sheet |
-| `Preview` | u32 length (= stream length − 4), then a Windows DIB (BITMAPINFOHEADER, often RLE8). A 14-byte `BM` file header turns it into a BMP. It is used as `preview` (`previewType: "image/bmp"`) only without `PreviewPNG`; the same holds for parts and assemblies. `readSwPreview` (src/preview.ts) tries `PreviewPNG`, then this bitmap, then the first sheet image. The sample is 2858×1499. |
+| `Preview` | u32 length (= stream length − 4), then a Windows DIB (BITMAPINFOHEADER, 8 bits per pixel, RLE8). A 14-byte `BM` file header turns it into a BMP. It is used as `preview` (`previewType: "image/bmp"`) only without `PreviewPNG`; the same holds for parts and assemblies. `readSwPreview` (src/preview.ts) tries `PreviewPNG`, then this bitmap, then the first sheet image. In the sample it has 2858×1499 pixels, against 640×480 of `PreviewPNG`. Nothing says which sheet it shows, so only a drawing with one sheet returns it as `previewLarge`, and only when it is the larger image in both directions. |
 | `Contents/VBLists` | cached 3D display data. Each referenced part has one block of face tables (same channels as `DisplayLists`) in **part coordinates**. The block is preceded by the model name and the part's full path, both MFC Unicode CStrings. Later mentions of the same path carry no faces. |
 | `swXmlContents/xmlstream-<n>` | component tree of the referenced assembly, with the same schema as `COMPINSTANCETREE`. `swTransform` holds 16 numbers that read directly as a column-major matrix (translation in metres). Child placements compose as parent × child. |
 
@@ -115,13 +141,40 @@ itemSize  kind  flags  count
 | 5 | 4 | 8 | 2 | one value (not used) |
 | 6 | 1 | 8 | 2 | one byte per vertex (not used) |
 
-After the channels follows a trailer with the face bounding box (6 × float64) and ids.
+After the channels follows a trailer with the face bounding box (6 × float64) and ids
+(see "Face ids").
 
 **Decoding rule:** scan for channel 1 directly followed by channels 2 and 3, where
 `count(2) = count(3) = Σ strip lengths`. That signature has had no false positives
 on the samples. Each strip of length `L` gives `L − 2` triangles. Triangle `i` of a
 strip is `(i, i+1, i+2)` for even `i` and `(i+1, i, i+2)` for odd `i`. The result is
 wound outward: the signed volume is positive.
+
+**Duplicate thread faces.** Under a cosmetic thread, SolidWorks stores the cylinder a second
+time. The copy is the only kind of face without an id in the samples: 13 in `Sr220106_13RevB`,
+16 each in `Sr220513_01RevB` and `Sr261102_01`. The decoder drops a face that has no id and
+the bounding box of a face that has one. The face count of these parts then matches
+SolidWorks'.
+
+## Face ids
+
+A face's trailer repeats its id, an MFC Unicode CString with one line per face that the model
+merged into it:
+
+```
+moFilletSurfIdRep_c,450,1, \n
+moCirPatternSurfIdRep2_c,457,1,0,<moFilletSurfIdRep_c,450,2>, \n
+```
+
+The number after the class name is the id of a feature, the same as in `KeyWords`. A merged
+face belongs to the feature with the **smallest** of the numbers that start a line; the first
+line can name another one. A pattern or mirror wraps the id of the face it copied in `<…>`,
+possibly more than once. The innermost id names the feature the copies started from
+(`seedFeatureId`).
+
+All 1044 faces of the 28 parts get the feature name SolidWorks reports, in the same order
+(`tests/wahrheit_flaechen_testdaten.json` in the decoder repo). Names are read for part
+files only.
 
 ## Compatibility audit
 
@@ -206,14 +259,80 @@ tree reading and the directory-order mapping follow MeKo's CAD-Viewer-Projekt
 
 ## Face colors
 
-Part meshes include a `color` on a face range when an inline record between
-matching face IDs describes a local solid-color appearance. The scope field
-distinguishes local overrides from inherited body records. An appearance can use
-a texture even when the first name is empty, so the reader checks both texture
-flags. Texture, ambiguity, and unsupported record layouts leave the range without
-a color override. The demo renders those ranges using the mesh color or default
-grey. Synthetic tests cover solid-color overrides. The verified overrides in the
-real sample parts were textured.
+Part meshes include a `color` on a face range when the face has an appearance of its own
+that is a plain color. The appearance lies between two copies of the face's id:
+
+- u32 1, u32 `0xFFFFFFFF`, u16 class tag
+- COLORREF (`R G B 00`), 8 bytes
+- two CStrings, texture and material
+- six doubles, all 0…1 in the samples
+- a u32 flag, 1 for a texture
+
+The 20 bytes before the second copy are u32 1, `0xFFFFFFFF`, scope, node id and 0. Scope 0
+is the face's own appearance, scope 2 an inherited one.
+
+The samples show the flag, but not a face with a plain color:
+
+| Appearance | Flag 1 | Flag 0 |
+| --- | ---: | ---: |
+| a face's own (scope 0): 104 named `Thread`, 1 without a name | 105 | 0 |
+| inherited (scope 2), without a name | 0 | 5 |
+| first in `VisualStates`: named `texture` | 6 | 0 |
+| first in `VisualStates`: without a name | 0 | 27 |
+
+That a face's own appearance with flag 0 is drawn in its COLORREF is assumed from the body
+records. Only synthetic tests cover it. An empty name does not rule out a texture: one of
+the 105 has none. Two appearances on one face, or an unknown layout, give no color.
+
+## Model data
+
+**Features and configurations** come from `swXmlContents/KeyWords`, an XML document. One
+junk byte (`0x86`) precedes it in all 33 sample parts.
+
+```xml
+<Keywords Name="…">
+  <Configuration id="0" Name="Standard" Description="…" Material="…"/>
+  <Extrusion id="1045" Name="…" DissectableChildren="1033"><Dimension Name="D1">3</Dimension></Extrusion>
+  <Feature id="37" Name="…" Type="…"/>
+</Keywords>
+```
+
+- Elements are sorted by id as text. Sorted by number, they follow the feature tree.
+- `Name` and `Type` are in the author's language. The kind comes from the element:
+  `Extrusion` (also cuts by extrusion), `Cut`, `HoleWizard`, `Sketch`, else `Feature`.
+- `DissectableChildren` lists the ids of contained features. The dimensions of a hole sit in
+  its sketches.
+- A `<Dimension>` holds display text, e.g. `<MOD-DIAM>3.3` for Ø3.3.
+- Nothing marks folders, lights and default planes as such. `listFeatures` tells them by
+  what they lack: a face, a dimension, a number in the name.
+- The active configuration is the `swConfiguration` with
+  `swMostRecentConfiguration="YES"` in `swXmlContents/Features` (parts) or
+  `COMPINSTANCETREE` (assemblies).
+- Features are read for parts only.
+
+**Material.** `KeyWords` names the material of each configuration.
+`swXmlContents/MATERIALTREE`, in 7 of the 28 `testdaten` parts, adds the density: each
+`<material name="database|name">` has a `<DENS value="…">` in kg/m³. Its
+`<configurationslist>` also maps configurations to materials (`database|name|id`).
+
+**Mass properties.** The property `SW-MassProp-Config-<n>`
+(`docProps/ISolidWorksInformation.xml`, `n` = configuration id) holds 14 comma-separated
+numbers in SI units: center of mass x, y, z (m), volume (m³), area (m²), mass (kg), six
+moments of inertia and two more values. 4 of the 28 `testdaten` parts have it, one of them
+rounded to `0.00`. Values can also be older than the model, so they count only if
+
+- all 14 are finite, and volume and area are positive,
+- they belong to the active configuration and the mesh is not stale,
+- the volume is within 2 % of the mesh's and the center of mass inside its bounding box.
+
+A density of 1000 kg/m³ is SolidWorks' default and means no material, so the mass is dropped.
+3 of the 4 pass, with a mass; their volumes match the reference within
+0.01 %. The 5 parts and 3 assemblies of CAD-Viewer-Projekt pass without a mass.
+
+**Stale meshes.** SolidWorks counts changes to the model. `ModelStamps` holds the count as u32
+at offset 4; `_DL_VERSION_<n>/DLUpdateStamp` holds, at offset 0, the count at which the
+display mesh was made. They differ in exactly two samples, `Sr220106_10RevB` (113 and 105) and
+`Sr220106_15RevB` (191 and 183), the two whose volume is off (see "Compatibility audit").
 
 ## Geometry analysis
 
@@ -259,9 +378,11 @@ arrays.
   - After the COLORREF come 8 bytes and then the texture name as an MFC Unicode CString
     (`FF FE FF`, length, UTF-16).
   - A textured appearance (non-empty name, e.g. `texture`) stores white or a nominal base
-    color that SolidWorks does not display, so it is reported as no color and the viewer
-    uses its default grey. That affects 6 of 28 samples.
-  - Feature colors and textures remain open.
+    color that SolidWorks does not display, so it is not used. The first record in
+    `VisualStates` is textured in 6 of 28 samples. In 4 of them the first one in
+    `DisplayLists` is too, and the viewer uses its default grey.
+  - Feature colors, textures and a face with a plain color of its own (see "Face colors")
+    remain open.
 - **Parts without a mesh** fall back to the thumbnail when present. This path
   still needs verification with a real part fixture.
 - **OLE2 properties.** Legacy files store properties as OLE property sets
